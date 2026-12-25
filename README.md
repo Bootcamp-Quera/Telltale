@@ -38,8 +38,77 @@ Telltale helps passengers recover belongings forgotten during their rides throug
 
 ## Getting Started
 
-Setup instructions will be added as the frontend and backend are implemented.
+Only the backend runs so far, and it has no endpoints yet. The frontend is a folder structure.
 
-## Development
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a running PostgreSQL.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and contribution guidelines.
+### 1. Create the database
+
+Create an empty PostgreSQL database named `telltale`. If you have the PostgreSQL command-line tools:
+
+```bash
+createdb telltale
+```
+
+### 2. Add your settings
+
+From the project root:
+
+```bash
+cp .env.example .env
+```
+
+In `.env`, set `DATABASE_URL` with your own username and password. The app doesn't start without it:
+
+```text
+DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:5432/telltale
+```
+
+The other settings aren't used yet. Never commit `.env`.
+
+### 3. Create the virtual environment
+
+From the project root:
+
+```bash
+cd backend
+uv venv --python 3.12
+```
+
+uv downloads Python 3.12 if you don't have it. You don't need to activate the environment, because `uv run` uses it automatically.
+
+### 4. Install the requirements
+
+```bash
+uv pip install -r requirements.txt
+```
+
+### 5. Create the tables
+
+From `backend/`:
+
+```bash
+uv run alembic upgrade head
+```
+
+### 6. Start the app
+
+```bash
+uv run uvicorn app.main:app --reload
+```
+
+Open the API docs at http://localhost:8000/docs.
+
+### Changing a model
+
+After editing a file in `backend/app/models/`, create a migration:
+
+```bash
+uv run alembic revision --autogenerate -m "describe the change"
+```
+
+Read the generated file, then apply it:
+
+```bash
+uv run alembic upgrade head
+```
