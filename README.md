@@ -44,7 +44,37 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a run
 
 ### 1. Create the database
 
-Create an empty PostgreSQL database named `telltale`. If you have the PostgreSQL command-line tools:
+Start the local PostgreSQL container from the project root:
+
+```bash
+docker compose up -d
+```
+
+Check that the `db` service is running and shows `(healthy)` in its status:
+
+```bash
+docker compose ps
+```
+
+This matches the default `DATABASE_URL` in `.env.example`:
+
+```text
+DATABASE_URL=postgresql+asyncpg://telltale:telltale@localhost:5432/telltale
+```
+
+To stop the database while keeping your data:
+
+```bash
+docker compose down
+```
+
+To stop the database and delete its data volume:
+
+```bash
+docker compose down -v
+```
+
+Alternatively, if you already have PostgreSQL installed locally, create an empty database named `telltale` and use your own credentials in `.env`:
 
 ```bash
 createdb telltale
