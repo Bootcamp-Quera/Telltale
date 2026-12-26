@@ -8,8 +8,9 @@ Where each piece of code goes, and the design behind the data model. Requirement
 |---|---|
 | Database models, engine and session, Pydantic schemas | Implemented |
 | Session per request (`SessionDep`), clean shutdown, Alembic with a first migration | Implemented |
-| `main.py`, `api/router.py`, `core/config.py` | Minimal, no endpoints |
-| Services, routes, user and role checks in `api/deps.py`, security, errors, frontend | Placeholders |
+| Error types (`core/errors.py`) and API exception handlers (`main.py`) | Implemented |
+| `api/router.py`, `core/config.py` | Minimal, no endpoints |
+| Services, routes, user and role checks in `api/deps.py`, security, frontend | Placeholders |
 | Tests, seed data | Not started |
 
 ## Layers
@@ -119,3 +120,23 @@ erDiagram
 - **Private data is separate.** Notes have their own table. `private_mark` appears only in agent schemas.
 - **Each case has a `version`** that goes up on every ORM update. The frontend ignores a response older than what it shows (CON-1).
 - **Client IDs are unique**, so a repeated create, message, note or reservation can't be saved twice (MSG-1).
+
+## Errors
+
+Services raise `AppError` subclasses from `core/errors.py` and `main.py` converts all API errors to one JSON shape:
+
+```json
+{"code": "not_found", "message": "Case not found"}
+```
+
+Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message": "<reason>"}]`.
+
+| Code | HTTP status | Raised for |
+|---|---|---|
+| `unauthorized` | `401` | Missing or invalid credentials (`UnauthorizedError`) |
+| `forbidden` | `403` | Role or ownership check failed (`ForbiddenError`) |
+| `not_found` | `404` | Missing resource or another user's case (`NotFoundError`) |
+| `method_not_allowed` | `405` | Unsupported HTTP method on a route |
+| `conflict` | `409` | Lost race, stale state, or duplicate conflict (`ConflictError`) |
+| `validation_error` | `422` | Invalid request payload or domain validation (`ValidationError`) |
+| `http_error` | other | Fallback for other HTTP exceptions |
