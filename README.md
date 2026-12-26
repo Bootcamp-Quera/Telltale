@@ -88,13 +88,7 @@ From the project root:
 cp .env.example .env
 ```
 
-In `.env`, set `DATABASE_URL` with your own username and password. The app doesn't start without it:
-
-```text
-DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:5432/telltale
-```
-
-The other settings aren't used yet. Never commit `.env`.
+In `.env`, set `DATABASE_URL` and `SECRET_KEY` (at least 16 characters). Mock AI mode (`LLM_MODE=mock`) works without an `LLM_API_KEY`. Never commit `.env`.
 
 ### 3. Create the virtual environment
 
