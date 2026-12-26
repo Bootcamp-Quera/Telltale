@@ -9,6 +9,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Database models, engine and session, Pydantic schemas | Implemented |
 | Session per request (`SessionDep`), clean shutdown, Alembic with a first migration | Implemented |
 | Error types (`core/errors.py`) and API exception handlers (`main.py`) | Implemented |
+| CORS middleware in `main.py`, origins from `CORS_ORIGINS` | Implemented |
 | `services/llm.py` | Provider contract and selection; mock and remote providers not implemented |
 | `api/router.py`, `core/config.py` | Minimal, no endpoints |
 | Services, routes, user and role checks in `api/deps.py`, security, frontend | Placeholders |
