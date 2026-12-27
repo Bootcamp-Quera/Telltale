@@ -11,8 +11,9 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Error types (`core/errors.py`) and API exception handlers (`main.py`) | Implemented |
 | CORS middleware in `main.py`, origins from `CORS_ORIGINS` | Implemented |
 | `services/llm.py` | Provider contract and selection; mock and remote providers not implemented |
-| `api/router.py`, `core/config.py` | Minimal, no endpoints |
-| Services, routes, user and role checks in `api/deps.py`, security, frontend | Placeholders |
+| Password hashing and JWT (`core/security.py`), user and role checks (`api/deps.py`) | Implemented |
+| `POST /api/auth/login`, `GET /api/auth/me` | Implemented |
+| Other services and routes, frontend | Placeholders |
 | Tests, seed data | Not started |
 
 ## Layers
@@ -98,6 +99,14 @@ There is no repository layer, because the SQLAlchemy session already does that j
 - `main.py` closes the engine's connections on shutdown.
 - Alembic creates and changes the tables. The app never does.
 
+## Login and roles
+
+- `POST /api/auth/login` returns a JWT that holds only the user ID and expiry. The role is read from the database on every request (AUTH-2).
+- Routes declare `CurrentUser`, `CurrentPassenger` or `CurrentAgent` from `api/deps.py`. No token gives `401`, the wrong role `403`.
+- These dependencies check the role only. Access to a specific record is checked in its service (AUTH-3).
+- They load the user in their own short session, so a streaming route holds no connection while it waits for the model. The `User` they return is detached: use its columns, and don't modify it.
+- Logging out means the client deletes the token. The server keeps no session list, so a token works until it expires.
+
 ## Data model
 
 ```mermaid
@@ -139,6 +148,8 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 | Code | HTTP status | Raised for |
 |---|---|---|
 | `unauthorized` | `401` | Missing or invalid credentials (`UnauthorizedError`) |
+| `invalid_credentials` | `401` | Wrong username or password at login |
+| `token_expired` | `401` | The session ended; the client asks the user to log in again (AUTH-4) |
 | `forbidden` | `403` | Role or ownership check failed (`ForbiddenError`) |
 | `not_found` | `404` | Missing resource or another user's case (`NotFoundError`) |
 | `method_not_allowed` | `405` | Unsupported HTTP method on a route |

@@ -38,7 +38,7 @@ Telltale helps passengers recover belongings forgotten during their rides throug
 
 ## Getting Started
 
-Only the backend runs so far, and it has no endpoints yet. The frontend is a folder structure.
+Only the backend runs so far, with login as its only feature. The frontend is a folder structure.
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a running PostgreSQL.
 
