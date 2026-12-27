@@ -4,6 +4,7 @@ from uuid import UUID
 from app.models.enums import CaseStatus, ItemType
 from app.schemas.base import NonEmptyText, RequestModel, ResponseModel
 from app.schemas.message import MessageRead
+from app.schemas.reservation import ReservationRead
 from app.schemas.trip import TripRead
 from app.schemas.user import UserSummary
 
@@ -42,3 +43,10 @@ class CaseDetail(CaseRead):
     """Safe for passengers. Notes, reasons and summaries have their own agent schemas."""
 
     messages: list[MessageRead]
+
+
+class AgentCaseDetail(CaseDetail):
+    """Agent-only. Notes, history and summaries are separate requests."""
+
+    # The active or delivered reservation, if there is one.
+    reservation: ReservationRead | None

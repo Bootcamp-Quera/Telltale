@@ -61,7 +61,7 @@ The central problem: two agents working on two cases must never both reserve the
 
 ### Found items (p. 6)
 
-- **ITEM-1** During the driver call, record the car, item type, where and when it was found, and a private mark. Each driver report gets its own tracking code.
+- **ITEM-1** During the driver call, record the car, item type, where and when it was found, and a private mark. Each driver report gets its own tracking code. Resending with the same client ID creates one report.
 - **ITEM-2** Search by code, filter by car, item type and status, and correct mistakes.
 - **ITEM-3** The item page lists similar passenger reports with trip time, car, the passenger's description, and why each one matched. Editing the item refreshes the matches.
 - **ITEM-4** Keep an item even when nothing matches.

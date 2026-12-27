@@ -44,6 +44,15 @@ class ItemStatus(StrEnum):
     DELIVERED = "delivered"
 
 
+class MatchReason(StrEnum):
+    """Why a passenger report is listed for an item. Worked out by the service, not stored."""
+
+    SAME_VEHICLE = "same_vehicle"
+    SAME_ITEM_TYPE = "same_item_type"
+    CLOSE_IN_TIME = "close_in_time"
+    SIMILAR_DESCRIPTION = "similar_description"
+
+
 class ReservationStatus(StrEnum):
     ACTIVE = "active"
     CANCELLED = "cancelled"

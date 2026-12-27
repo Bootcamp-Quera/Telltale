@@ -43,7 +43,10 @@ Each layer calls only the one to its right.
 |---|---|
 | Add a URL | `api/routes/<feature>.py`, then include it in `api/router.py` |
 | Reject an empty message | `schemas/message.py` |
-| Hide a field from passengers | A separate response schema in `schemas/` |
+| Hide a field from passengers | A separate response schema in `schemas/`, such as `AgentCaseDetail` |
+| List cars for the item form and filter | `trips` route and service, agents only, returning `VehicleRead` |
+| List agents for a transfer | `auth` route and service, agents only, returning `UserSummary` |
+| Explain why a report matches an item | `services/items.py`, as `MatchReason` codes that the frontend shows in Persian |
 | Require the agent role | `api/deps.py` |
 | Allow only the assigned agent to reply | `services/messages.py` |
 | Save a delivery, its history and chat message together | `services/reservations.py`, in one commit |
@@ -121,7 +124,7 @@ erDiagram
 - **Item status is not stored.** It comes from the reservations, so the two can't disagree.
 - **Private data is separate.** Notes have their own table. `private_mark` appears only in agent schemas.
 - **Each case has a `version`** that goes up on every ORM update. The frontend ignores a response older than what it shows (CON-1).
-- **Client IDs are unique**, so a repeated create, message, note or reservation can't be saved twice (MSG-1).
+- **Client IDs are unique**, so a repeated case, message, note, driver report or reservation can't be saved twice (MSG-1, ITEM-1).
 
 ## Errors
 

@@ -22,5 +22,8 @@ class ReservationRead(ResponseModel):
     id: int
     item_id: int
     case_id: int
+    # Not columns: the service fills both. A merged item has several codes.
+    case_tracking_code: str
+    item_tracking_codes: list[str]
     status: ReservationStatus
     created_at: datetime

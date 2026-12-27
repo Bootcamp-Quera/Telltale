@@ -41,6 +41,7 @@ class DriverReport(CreatedAtMixin, Base):
     """What a driver said on one call. Merging points several reports at one item."""
 
     __tablename__ = "driver_reports"
+    __table_args__ = (UniqueConstraint("created_by_id", "client_request_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     tracking_code: Mapped[str] = mapped_column(
@@ -49,6 +50,7 @@ class DriverReport(CreatedAtMixin, Base):
     item_id: Mapped[int] = mapped_column(ForeignKey("items.id"), index=True)
     vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id"), index=True)
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    client_request_id: Mapped[UUID]
     item_type: Mapped[ItemType] = mapped_column(enum_column(ItemType, "item_type"))
     description: Mapped[str] = mapped_column(Text)
     found_location: Mapped[str] = mapped_column(String(200))
