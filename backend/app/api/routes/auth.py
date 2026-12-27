@@ -1,4 +1,21 @@
-"""Endpoints for login and the current user.
+"""Endpoints for login and the current user."""
 
-Placeholder: not implemented yet.
-"""
+from fastapi import APIRouter
+
+from app.api.deps import CurrentUser, SessionDep
+from app.models import User
+from app.schemas.user import LoginRequest, TokenResponse, UserRead
+from app.services import auth as auth_service
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post("/login")
+async def login(body: LoginRequest, session: SessionDep) -> TokenResponse:
+    token = await auth_service.login(session, body.username, body.password)
+    return TokenResponse(access_token=token)
+
+
+@router.get("/me", response_model=UserRead)
+async def read_me(user: CurrentUser) -> User:
+    return user
