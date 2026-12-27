@@ -38,7 +38,7 @@ Telltale helps passengers recover belongings forgotten during their rides throug
 
 ## Getting Started
 
-Only the backend runs so far, with login as its only feature. The frontend is a folder structure.
+Only the backend runs so far, with login, the trip list and the car list. The frontend is a folder structure.
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a running PostgreSQL.
 
@@ -115,7 +115,32 @@ From `backend/`:
 uv run alembic upgrade head
 ```
 
-### 6. Start the app
+### 6. Add test data
+
+```bash
+uv run python -m migrations.seed
+```
+
+Running it again adds nothing. Every account's password is `telltale-demo`:
+
+| Username | Role |
+|---|---|
+| `passenger1` | Passenger, left the shared car at 19:24 |
+| `passenger2` | Passenger, left the shared car at 19:51 |
+| `sara` | Support agent |
+| `amir` | Support agent |
+
+It also adds four chats with the assistant and one case waiting for an agent.
+
+To delete all data and start again:
+
+```bash
+uv run alembic downgrade base
+uv run alembic upgrade head
+uv run python -m migrations.seed
+```
+
+### 7. Start the app
 
 ```bash
 uv run uvicorn app.main:app --reload

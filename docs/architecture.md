@@ -13,8 +13,10 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | `services/llm.py` | Provider contract and selection; mock and remote providers not implemented |
 | Password hashing and JWT (`core/security.py`), user and role checks (`api/deps.py`) | Implemented |
 | `POST /api/auth/login`, `GET /api/auth/me` | Implemented |
+| `GET /api/trips` (passenger), `GET /api/vehicles` (agent) | Implemented |
+| Seed data (`migrations/seed.py`) | Implemented |
 | Other services and routes, frontend | Placeholders |
-| Tests, seed data | Not started |
+| Tests | Not started |
 
 ## Layers
 
@@ -35,7 +37,7 @@ Each layer calls only the one to its right.
 | `services/` | Business rules, access to a specific record, transactions | Import FastAPI |
 | `models/` | Tables, relationships, constraints | Hold business rules |
 | `db/` | Engine, sessions, model base class | Know about features |
-| `migrations/` | Every change to the database schema | Be edited after it is shared |
+| `migrations/` | Every change to the database schema, and `seed.py` for test data | Have a shared migration edited |
 | `core/` | Settings, password and JWT helpers, error types | Know about features |
 
 ## Where does my code go?
