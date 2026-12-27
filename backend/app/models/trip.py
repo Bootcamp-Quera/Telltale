@@ -4,6 +4,7 @@ from sqlalchemy import CheckConstraint, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.models.user import User
 
 
 class Vehicle(Base):
@@ -29,3 +30,4 @@ class Trip(Base):
     ended_at: Mapped[datetime]
 
     vehicle: Mapped[Vehicle] = relationship(lazy="raise")
+    passenger: Mapped[User] = relationship(lazy="raise", foreign_keys=[passenger_id])

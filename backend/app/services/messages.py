@@ -1,4 +1,99 @@
-"""Save chat messages and internal notes, once per client ID.
+"""Idempotent passenger and agent messages, notes and conversation reads."""
+from uuid import UUID
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError
+from app.models import Case, Trip, Message, InternalNote, User
+from app.models.enums import CaseStatus, MessageStatus, SenderType
 
-Placeholder: not implemented yet.
-"""
+
+async def _owned_case(session: AsyncSession, user: User, case_id: int) -> Case:
+    case = await session.scalar(select(Case).join(Trip).where(Case.id == case_id, Trip.passenger_id == user.id))
+    if not case:
+        raise NotFoundError("Case not found")
+    return case
+
+
+async def history(session: AsyncSession, user: User, case_id: int) -> list[Message]:
+    case = await _owned_case(session, user, case_id)
+    return list(await session.scalars(select(Message).where(Message.case_id == case.id, Message.status != MessageStatus.STREAMING).order_by(Message.id)))
+
+
+async def save_passenger_message(session: AsyncSession, user: User, case_id: int, body: str, client_id: UUID) -> tuple[Message, bool]:
+    case = await _owned_case(session, user, case_id)
+    existing = await session.scalar(select(Message).where(Message.case_id == case_id, Message.sender_id == user.id, Message.client_message_id == client_id))
+    if existing:
+        return existing, False
+    if case.status == CaseStatus.CLOSED:
+        raise ConflictError("This case is closed")
+    message = Message(case_id=case_id, sender_type=SenderType.PASSENGER, sender_id=user.id,
+                      client_message_id=client_id, body=body, status=MessageStatus.COMPLETE)
+    session.add(message)
+    case.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing = await session.scalar(select(Message).where(Message.case_id == case_id, Message.sender_id == user.id, Message.client_message_id == client_id))
+        if existing:
+            return existing, False
+        raise ConflictError("Message could not be saved")
+    await session.refresh(message)
+    return message, True
+
+
+async def save_agent_reply(session: AsyncSession, agent: User, case_id: int, body: str, client_id: UUID) -> Message:
+    case = await session.scalar(select(Case).where(Case.id == case_id).with_for_update())
+    if not case:
+        raise NotFoundError("Case not found")
+    if case.assignee_id != agent.id or case.status != CaseStatus.IN_PROGRESS:
+        raise ForbiddenError("Only the currently assigned agent can reply")
+    existing = await session.scalar(select(Message).where(Message.case_id == case_id, Message.sender_id == agent.id, Message.client_message_id == client_id))
+    if existing:
+        return existing
+    message = Message(case_id=case_id, sender_type=SenderType.AGENT, sender_id=agent.id,
+                      client_message_id=client_id, body=body, status=MessageStatus.COMPLETE)
+    session.add(message)
+    case.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing = await session.scalar(select(Message).where(
+            Message.case_id == case_id, Message.sender_id == agent.id,
+            Message.client_message_id == client_id))
+        if existing:
+            return existing
+        raise ConflictError("Reply could not be saved")
+    await session.refresh(message)
+    return message
+
+
+async def add_note(session: AsyncSession, agent: User, case_id: int, body: str, client_id: UUID) -> InternalNote:
+    case = await session.get(Case, case_id)
+    if not case:
+        raise NotFoundError("Case not found")
+    existing = await session.scalar(select(InternalNote).where(InternalNote.case_id == case_id, InternalNote.author_id == agent.id, InternalNote.client_note_id == client_id))
+    if existing:
+        return existing
+    note = InternalNote(case_id=case_id, author_id=agent.id, client_note_id=client_id, body=body)
+    case.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    session.add(note)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing = await session.scalar(select(InternalNote).where(
+            InternalNote.case_id == case_id, InternalNote.author_id == agent.id,
+            InternalNote.client_note_id == client_id))
+        if existing:
+            return existing
+        raise ConflictError("Note could not be saved")
+    await session.refresh(note)
+    return note
+
+
+async def list_notes(session: AsyncSession, case_id: int) -> list[InternalNote]:
+    return list(await session.scalars(select(InternalNote).options(joinedload(InternalNote.author)).where(InternalNote.case_id == case_id).order_by(InternalNote.id)))

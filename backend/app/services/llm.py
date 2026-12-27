@@ -4,6 +4,8 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
+import re
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -82,10 +84,26 @@ class MockProvider:
         *,
         cancel: asyncio.Event | None = None,
     ) -> AsyncIterator[TextChunk | StreamEnd]:
-        raise NotImplementedError("MockProvider.stream_chat is not implemented yet")
+        async def generate() -> AsyncIterator[TextChunk | StreamEnd]:
+            started = time.perf_counter()
+            prompt = next((m.content for m in reversed(messages) if m.role == "user"), "")
+            response = _mock_reply(prompt)
+            chunks = [part for part in re.findall(r"\S+\s*", response) if part]
+            output_tokens = 0
+            for index, chunk in enumerate(chunks):
+                if cancel and cancel.is_set():
+                    return
+                await asyncio.sleep(0.15)
+                output_tokens += _token_count(chunk)
+                yield TextChunk(chunk)
+            if cancel and cancel.is_set():
+                return
+            yield StreamEnd("telltale-mock", sum(_token_count(m.content) for m in messages), output_tokens)
+        return generate()
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
-        raise NotImplementedError("MockProvider.complete is not implemented yet")
+        text = _mock_reply(next((m.content for m in reversed(messages) if m.role == "user"), ""))
+        return TextResult(text, sum(_token_count(m.content) for m in messages), _token_count(text))
 
 
 class RemoteProvider:
@@ -102,10 +120,47 @@ class RemoteProvider:
         *,
         cancel: asyncio.Event | None = None,
     ) -> AsyncIterator[TextChunk | StreamEnd]:
-        raise NotImplementedError("RemoteProvider.stream_chat is not implemented yet")
+        async def generate() -> AsyncIterator[TextChunk | StreamEnd]:
+            try:
+                from openai import AsyncOpenAI
+                client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
+                started = time.perf_counter()
+                stream = await client.chat.completions.create(
+                    model=self._model,
+                    messages=[{"role": m.role, "content": m.content} for m in messages],
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                input_tokens = output_tokens = 0
+                async for part in stream:
+                    if cancel and cancel.is_set():
+                        await stream.close()
+                        return
+                    if part.choices and part.choices[0].delta.content:
+                        value = part.choices[0].delta.content
+                        yield TextChunk(value)
+                        output_tokens += _token_count(value)
+                    if part.usage:
+                        input_tokens = part.usage.prompt_tokens
+                        output_tokens = part.usage.completion_tokens
+                yield StreamEnd(self._model, input_tokens, output_tokens)
+            except Exception as exc:
+                raise LLMError("The language model request failed") from exc
+        return generate()
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
-        raise NotImplementedError("RemoteProvider.complete is not implemented yet")
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
+            result = await client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": m.role, "content": m.content} for m in messages],
+            )
+            text = result.choices[0].message.content or ""
+            usage = result.usage
+            return TextResult(text, usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0)
+        except Exception as exc:
+            raise LLMError("The language model request failed") from exc
 
 
 def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
@@ -114,3 +169,17 @@ def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
     if resolved.llm_mode == "mock":
         return MockProvider()
     return RemoteProvider(resolved)
+
+
+
+def _token_count(value: str) -> int:
+    return max(1, (len(value) + 3) // 4)
+
+
+def _mock_reply(prompt: str) -> str:
+    lowered = prompt.lower()
+    if any(word in lowered for word in ("color", "colour", "رنگ")):
+        return "Thanks. Could you describe the item's color and any distinctive marks?"
+    if any(word in lowered for word in ("phone", "bag", "wallet", "headphones", "keys")):
+        return "I can help with that. When did you last have the item, and where in the vehicle might you have left it?"
+    return "I'm sorry you lost your item. Could you describe its color, brand, and any distinctive features?"

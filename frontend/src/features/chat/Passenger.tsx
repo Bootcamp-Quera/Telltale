@@ -43,7 +43,7 @@ export default function Passenger({ user }: { user: User }) {
   } | null>(null)
   async function refresh() {
     const [t, c] = await Promise.all([
-      api<Trip[]>('/trips/mine'),
+      api<Trip[]>('/trips'),
       api<Case[]>('/cases/mine'),
     ])
     setTrips(t)

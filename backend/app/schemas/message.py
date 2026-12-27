@@ -15,6 +15,7 @@ class MessageRead(ResponseModel):
     id: int
     sender_type: SenderType
     client_message_id: UUID | None
+    reply_to_id: int | None = None
     body: str
     status: MessageStatus
     created_at: datetime
@@ -33,3 +34,23 @@ class NoteRead(ResponseModel):
     client_note_id: UUID
     body: str
     created_at: datetime
+
+
+class AgentReplyRead(MessageRead):
+    sender_id: int | None = None
+
+
+class CaseEventRead(ResponseModel):
+    id: int
+    event_type: str
+    actor_id: int
+    actor: UserSummary
+    target_user_id: int | None
+    target_user: UserSummary | None
+    reason: str | None
+    created_at: datetime
+
+
+class AgentListRead(ResponseModel):
+    id: int
+    display_name: str
