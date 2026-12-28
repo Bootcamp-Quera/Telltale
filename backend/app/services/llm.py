@@ -73,19 +73,112 @@ class LLMProvider(Protocol):
         ...
 
 
-class MockProvider:
-    """Offline mock provider (LLM-2). Next step: emit mock chunks and completions."""
+_MOCK_CHUNKS: tuple[str, ...] = (
+    "سلام! برای اینکه راحت‌تر وسیله‌ی گم‌شده‌تان را پیدا کنیم، ",
+    "لطفاً رنگ و مدل دقیق آن را بفرمایید. ",
+    "اگر علامت یا مشخصه‌ی خاصی روی آن وجود دارد، ",
+    "یا حدودی می‌دانید کجای خودرو جا مانده است، بنویسید.",
+)
 
-    def stream_chat(
+_MOCK_SUMMARY = (
+    "جزئیات وسیله: مسافر گزارش گم شدن یک وسیله در خودرو را ثبت کرده است.\n"
+    "نکات نامشخص: رنگ دقیق، مدل و علامت مشخصه‌ی وسیله هنوز ثبت نشده است.\n"
+    "سؤال پیشنهادی بعدی: لطفاً رنگ، مدل و محل احتمالی جا ماندن وسیله در خودرو را بفرمایید."
+)
+
+
+def _estimate_text_tokens(text: str) -> int:
+    """Return a deterministic, non-negative token estimate for plain text."""
+    return sum((len(word) + 3) // 4 for word in text.split())
+
+
+def _estimate_messages_tokens(messages: Sequence[ChatMessage]) -> int:
+    """Return a deterministic, non-negative token estimate for chat input."""
+    if not messages:
+        return 0
+    return sum(_estimate_text_tokens(message.content) + 4 for message in messages) + 3
+
+
+async def _wait_with_cancel(delay: float, cancel: asyncio.Event | None) -> bool:
+    """Wait up to delay seconds without blocking, returning True if cancelled."""
+    if cancel is None:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        return False
+    if cancel.is_set():
+        return True
+    if delay <= 0:
+        return cancel.is_set()
+    try:
+        await asyncio.wait_for(cancel.wait(), timeout=delay)
+        return True
+    except TimeoutError:
+        return cancel.is_set()
+
+
+class MockProvider:
+    """Offline mock provider emitting deterministic Persian replies and summaries (LLM-2, LLM-3)."""
+
+    def __init__(
+        self,
+        *,
+        model: str = "mock",
+        chunk_delay_seconds: float = 1.0,
+        fail_after_chunks: int | None = None,
+        fail_on_complete: bool = False,
+    ) -> None:
+        if chunk_delay_seconds < 0:
+            raise ValueError("chunk_delay_seconds must be non-negative")
+        if fail_after_chunks is not None and fail_after_chunks < 0:
+            raise ValueError("fail_after_chunks must be non-negative")
+        self._model = model
+        self._chunk_delay_seconds = chunk_delay_seconds
+        self._fail_after_chunks = fail_after_chunks
+        self._fail_on_complete = fail_on_complete
+
+    async def stream_chat(
         self,
         messages: Sequence[ChatMessage],
         *,
         cancel: asyncio.Event | None = None,
     ) -> AsyncIterator[TextChunk | StreamEnd]:
-        raise NotImplementedError("MockProvider.stream_chat is not implemented yet")
+        """Yield 4 Persian TextChunk events spaced by chunk_delay_seconds, then StreamEnd.
+
+        Stops immediately with no StreamEnd when cancel is set, and raises LLMError
+        when configured to fail before or after a specific chunk count.
+        """
+        if cancel is not None and cancel.is_set():
+            return
+        if self._fail_after_chunks == 0:
+            raise LLMError("Mock model is unavailable")
+
+        for index, chunk_text in enumerate(_MOCK_CHUNKS, start=1):
+            if await _wait_with_cancel(self._chunk_delay_seconds, cancel):
+                return
+            yield TextChunk(text=chunk_text)
+            if cancel is not None and cancel.is_set():
+                return
+            if self._fail_after_chunks is not None and index >= self._fail_after_chunks:
+                raise LLMError(f"Mock model failed after {index} chunks")
+
+        if cancel is not None and cancel.is_set():
+            return
+
+        yield StreamEnd(
+            model=self._model,
+            input_tokens=_estimate_messages_tokens(messages),
+            output_tokens=_estimate_text_tokens("".join(_MOCK_CHUNKS)),
+        )
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
-        raise NotImplementedError("MockProvider.complete is not implemented yet")
+        """Return a deterministic Persian mock summary, or raise LLMError on configured failure."""
+        if self._fail_on_complete or self._fail_after_chunks == 0:
+            raise LLMError("Mock model is unavailable")
+        return TextResult(
+            text=_MOCK_SUMMARY,
+            input_tokens=_estimate_messages_tokens(messages),
+            output_tokens=_estimate_text_tokens(_MOCK_SUMMARY),
+        )
 
 
 class RemoteProvider:
@@ -112,5 +205,5 @@ def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
     """Select the configured LLM provider without holding module-level state."""
     resolved = settings if settings is not None else get_settings()
     if resolved.llm_mode == "mock":
-        return MockProvider()
+        return MockProvider(fail_after_chunks=resolved.llm_mock_fail_after_chunks)
     return RemoteProvider(resolved)

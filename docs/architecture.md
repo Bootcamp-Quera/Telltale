@@ -10,7 +10,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Session per request (`SessionDep`), clean shutdown, Alembic with a first migration | Implemented |
 | Error types (`core/errors.py`) and API exception handlers (`main.py`) | Implemented |
 | CORS middleware in `main.py`, origins from `CORS_ORIGINS` | Implemented |
-| `services/llm.py` | Provider contract and selection; mock and remote providers not implemented |
+| `services/llm.py` | Provider contract, selection, and `MockProvider` implemented; `RemoteProvider` not implemented |
 | Password hashing and JWT (`core/security.py`), user and role checks (`api/deps.py`) | Implemented |
 | `POST /api/auth/login`, `GET /api/auth/me` | Implemented |
 | `GET /api/trips` (passenger), `GET /api/vehicles` (agent) | Implemented |
