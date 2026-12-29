@@ -1,28 +1,31 @@
 import { FormEvent, useState } from 'react'
-import { api, tokenKey } from '../../lib/api'
-type Props = { onLogin: () => Promise<void>; error: string }
-export default function Login({ onLogin, error }: Props) {
+import { errorText } from '../../lib/api'
+
+type Props = {
+  onLogin: (username: string, password: string) => Promise<void>
+  notice: string
+}
+
+export default function Login({ onLogin, notice }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState(error)
+  const [error, setError] = useState('')
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
-    setMessage('')
+    setError('')
     try {
-      const result = await api<{ access_token: string }>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      })
-      localStorage.setItem(tokenKey, result.access_token)
-      await onLogin()
+      await onLogin(username, password)
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : 'ورود انجام نشد')
+      setError(errorText(e))
     } finally {
       setBusy(false)
     }
   }
+
+  const message = error || notice
   return (
     <main className='login-wrap'>
       <form className='login-card' onSubmit={submit}>
@@ -37,6 +40,7 @@ export default function Login({ onLogin, error }: Props) {
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             required
+            dir='ltr'
             autoComplete='username'
           />
         </label>
@@ -47,10 +51,15 @@ export default function Login({ onLogin, error }: Props) {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
+            dir='ltr'
             autoComplete='current-password'
           />
         </label>
-        {message && <p className='error'>{message}</p>}
+        {message && (
+          <p className='error' role='alert'>
+            {message}
+          </p>
+        )}
         <button disabled={busy}>{busy ? 'در حال ورود…' : 'ورود'}</button>
       </form>
     </main>

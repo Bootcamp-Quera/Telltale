@@ -1,6 +1,12 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { api, consumeSSE, draftKey } from '../../lib/api'
+import {
+  api,
+  consumeSSE,
+  draftKey,
+  errorText,
+  reportDraftKey,
+} from '../../lib/api'
 import type { Case, Message, Trip, User } from '../../lib/types'
 const types = [
   'headphones',
@@ -20,12 +26,26 @@ const labels: Record<string, string> = {
   clothing: 'لباس',
   other: 'سایر',
 }
-export default function Passenger({ user }: { user: User }) {
+type Props = {
+  user: User
+  /** The case in the URL, and the trip to preselect for a new report. */
+  caseId: number | null
+  initialTripId: number | null
+  onOpenCase: (caseId: number) => void
+}
+export default function Passenger({
+  user,
+  caseId,
+  initialTripId,
+  onOpenCase,
+}: Props) {
   const [trips, setTrips] = useState<Trip[]>([]),
     [cases, setCases] = useState<Case[]>([]),
-    [tripId, setTripId] = useState(''),
+    [tripId, setTripId] = useState(initialTripId ? String(initialTripId) : ''),
     [itemType, setItemType] = useState('other'),
-    [description, setDescription] = useState('')
+    [description, setDescription] = useState(
+      () => localStorage.getItem(reportDraftKey(user.id)) ?? '',
+    )
   const [active, setActive] = useState<Case | null>(null),
     [messages, setMessages] = useState<Message[]>([]),
     [draft, setDraft] = useState(''),
@@ -62,8 +82,24 @@ export default function Passenger({ user }: { user: User }) {
       setError(String(e))
     }
   }
+  // Open the case in the URL, unless it was just opened here.
+  useEffect(() => {
+    if (caseId === null || caseId === active?.id) return
+    let stale = false
+    api<Case>(`/cases/${caseId}`)
+      .then((c) => {
+        if (!stale) void openCase(c)
+      })
+      .catch((e) => {
+        if (!stale) setError(errorText(e))
+      })
+    return () => {
+      stale = true
+    }
+  }, [caseId])
   useEffect(() => {
     if (!active) return
+    const controller = new AbortController()
     const sourceToken = localStorage.getItem('telltale.token')
     let stopped = false
     const connect = async () => {
@@ -71,6 +107,7 @@ export default function Passenger({ user }: { user: User }) {
         const base = import.meta.env.VITE_API_BASE_URL ?? ''
         const r = await fetch(`${base}/api/events`, {
           headers: { Authorization: `Bearer ${sourceToken ?? ''}` },
+          signal: controller.signal,
         })
         if (!r.body) return
         const reader = r.body.getReader(),
@@ -95,6 +132,8 @@ export default function Passenger({ user }: { user: User }) {
     void connect()
     return () => {
       stopped = true
+      // Browsers allow about six connections per server, so free this one.
+      controller.abort()
     }
   }, [active?.id])
   async function create(event: FormEvent) {
@@ -127,8 +166,10 @@ export default function Passenger({ user }: { user: User }) {
       })
       caseRequestRef.current = null
       setDescription('')
+      localStorage.removeItem(reportDraftKey(user.id))
       await refresh()
       await openCase(c)
+      onOpenCase(c.id)
       const first = c.messages?.[0]
       if (first) void runAssistant(c.id, first.id)
     } catch (e) {
@@ -278,7 +319,10 @@ export default function Passenger({ user }: { user: User }) {
               توضیحات کوتاه
               <textarea
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  setDescription(e.target.value)
+                  localStorage.setItem(reportDraftKey(user.id), e.target.value)
+                }}
                 required
                 rows={3}
                 placeholder='مثلاً یک کیف مشکی روی صندلی عقب…'
@@ -297,7 +341,10 @@ export default function Passenger({ user }: { user: User }) {
               <button
                 key={c.id}
                 className={`case-link ${active?.id === c.id ? 'selected' : ''}`}
-                onClick={() => void openCase(c)}
+                onClick={() => {
+                  if (c.id === caseId) void openCase(c)
+                  else onOpenCase(c.id)
+                }}
               >
                 <strong>{c.tracking_code}</strong>
                 <span>
