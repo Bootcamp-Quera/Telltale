@@ -76,12 +76,15 @@ def build_assistant_prompt(
     return prompt
 
 
-def _elapsed_ms(started_perf: float) -> int:
+def elapsed_ms(started_perf: float) -> int:
     """Return non-negative elapsed milliseconds since started_perf."""
     return max(0, int((time.perf_counter() - started_perf) * 1000))
 
 
-def _log_llm_call(
+_elapsed_ms = elapsed_ms
+
+
+def log_llm_call(
     *,
     case_id: int,
     purpose: LlmPurpose,
@@ -91,10 +94,12 @@ def _log_llm_call(
     request_count: int,
     input_tokens: int,
     output_tokens: int,
+    target_logger: logging.Logger | None = None,
 ) -> None:
     """Emit structured observability log for an LLM call without secrets or message text."""
+    active_logger = target_logger if target_logger is not None else logger
     level = logging.ERROR if status == LlmCallStatus.FAILED else logging.INFO
-    logger.log(
+    active_logger.log(
         level,
         "llm_call case_id=%s purpose=%s status=%s first_chunk_ms=%s total_ms=%s request_count=%s input_tokens=%s output_tokens=%s",
         case_id,
@@ -117,6 +122,9 @@ def _log_llm_call(
             "output_tokens": output_tokens,
         },
     )
+
+
+_log_llm_call = log_llm_call
 
 
 async def _save_llm_call_and_log(

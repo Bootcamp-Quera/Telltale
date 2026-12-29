@@ -1,12 +1,32 @@
-"""Case summary prompt builder within the 180-token budget (AI-3, AI-4, AI-7)."""
+"""Case summary prompt builder, generation, review, and outdated detection (AI-2..AI-8, OBS-1)."""
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
+import json
+import logging
+import re
+import time
 import unicodedata
 
-from app.models import Message
-from app.models.enums import MessageStatus, SenderType
-from app.services.llm import ChatMessage, count_messages_tokens, count_text_tokens
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, NotFoundError
+from app.db.session import SessionFactory
+from app.models import Case, CaseSummary, LlmCall, Message, User
+from app.models.enums import LlmCallStatus, LlmPurpose, MessageStatus, SenderType, SummaryStatus
+from app.schemas.summary import SummaryApprove, SummaryRead
+from app.services.assistant import elapsed_ms, log_llm_call
+from app.services.llm import (
+    ChatMessage,
+    LLMError,
+    LLMProvider,
+    count_messages_tokens,
+    count_text_tokens,
+    get_llm_provider,
+)
+
+logger = logging.getLogger(__name__)
 
 SUMMARY_MAX_INPUT_TOKENS = 180
 
@@ -17,6 +37,48 @@ SUMMARY_SYSTEM_PROMPT = (
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 _CHAT_SENDERS = (SenderType.PASSENGER, SenderType.ASSISTANT, SenderType.AGENT)
+_OUTDATING_SENDERS = (SenderType.PASSENGER, SenderType.AGENT)
+_DEFAULT_UNCLEAR_POINTS = "مورد نامشخصی ثبت نشده است."
+_DEFAULT_SUGGESTED_QUESTION = "لطفاً جزئیات بیشتری درباره وسیله بفرمایید."
+
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "item_details": (
+        "جزئیات وسیله",
+        "جزییات وسیله",
+        "مشخصات وسیله",
+        "جزئیات",
+        "item details",
+        "item_details",
+    ),
+    "unclear_points": (
+        "نکات نامشخص",
+        "موارد نامشخص",
+        "بخش‌های نامشخص",
+        "بخش های نامشخص",
+        "ابهامات",
+        "unclear points",
+        "unclear_points",
+    ),
+    "suggested_question": (
+        "سؤال پیشنهادی بعدی",
+        "سوال پیشنهادی بعدی",
+        "سؤال پیشنهادی",
+        "سوال پیشنهادی",
+        "پیشنهاد سؤال بعدی",
+        "پیشنهاد سوال بعدی",
+        "suggested next question",
+        "suggested question",
+        "suggested_question",
+    ),
+}
+
+_LABEL_LOOKUP: dict[str, str] = {
+    alias.casefold(): field
+    for field, aliases in _SECTION_ALIASES.items()
+    for alias in aliases
+}
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s*")
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
 def _normalize_utc(dt: datetime) -> datetime:
@@ -258,3 +320,303 @@ def build_summary_prompt(
         safe_text = _take_head_tokens(compacted, max(0, text_budget))
         return [system_msg, ChatMessage("user", safe_text)] if safe_text else [system_msg]
     return prompt
+
+
+def _clean_heading(raw_heading: str) -> str:
+    """Normalize markdown/list formatting around a section label before matching."""
+    stripped = _LIST_PREFIX_RE.sub("", raw_heading.strip())
+    return stripped.strip("*_#` \t").casefold()
+
+
+def _parse_json_summary(cleaned: str) -> dict[str, str] | None:
+    """Extract summary fields if the model returned a JSON object."""
+    candidate = _CODE_FENCE_RE.sub("", cleaned).strip()
+    if not candidate.startswith("{"):
+        return None
+    try:
+        payload = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    parsed: dict[str, str] = {}
+    for key, value in payload.items():
+        if not isinstance(key, str) or value is None:
+            continue
+        field = _LABEL_LOOKUP.get(_clean_heading(key))
+        text = str(value).strip()
+        if field and text:
+            parsed[field] = text
+    return parsed or None
+
+
+def _split_labeled_line(line: str) -> tuple[str | None, str]:
+    """Return (field_name, remainder) if line starts with a recognized section heading."""
+    for sep in (":", "："):
+        if sep not in line:
+            continue
+        left, right = line.split(sep, 1)
+        field = _LABEL_LOOKUP.get(_clean_heading(left))
+        if field is not None:
+            return field, right.lstrip("*_ \t")
+    return None, line
+
+
+def parse_summary_output(raw_text: str) -> tuple[str, str, str]:
+    """Parse model output into (item_details, unclear_points, suggested_question)."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        raise LLMError("Model returned an empty summary")
+
+    sections = _parse_json_summary(cleaned)
+    if sections is None:
+        sections = {}
+        buffers: dict[str, list[str]] = {}
+        current_field: str | None = None
+        unlabeled: list[str] = []
+        for raw_line in cleaned.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            field, value = _split_labeled_line(line)
+            if field is not None:
+                current_field = field
+                buffers.setdefault(field, [])
+                if value:
+                    buffers[field].append(value)
+            elif current_field is not None:
+                buffers[current_field].append(line)
+            else:
+                unlabeled.append(line)
+
+        for field, lines in buffers.items():
+            joined = "\n".join(lines).strip()
+            if joined:
+                sections[field] = joined
+
+        if not sections and unlabeled:
+            if len(unlabeled) >= 3:
+                sections["item_details"] = unlabeled[0]
+                sections["unclear_points"] = unlabeled[1]
+                sections["suggested_question"] = "\n".join(unlabeled[2:])
+            elif len(unlabeled) == 2:
+                sections["item_details"] = unlabeled[0]
+                if unlabeled[1].endswith(("?", "؟")):
+                    sections["suggested_question"] = unlabeled[1]
+                else:
+                    sections["unclear_points"] = unlabeled[1]
+            else:
+                sections["item_details"] = unlabeled[0]
+
+    item_details = sections.get("item_details") or cleaned
+    unclear_points = sections.get("unclear_points") or _DEFAULT_UNCLEAR_POINTS
+    suggested_question = sections.get("suggested_question") or _DEFAULT_SUGGESTED_QUESTION
+    return item_details, unclear_points, suggested_question
+
+
+async def _latest_outdating_message_id(session: AsyncSession, case_id: int) -> int | None:
+    """Return the latest complete passenger or agent message ID for outdated checks (AI-5)."""
+    return await session.scalar(
+        select(func.max(Message.id)).where(
+            Message.case_id == case_id,
+            Message.status == MessageStatus.COMPLETE,
+            Message.sender_type.in_(_OUTDATING_SENDERS),
+        )
+    )
+
+
+def _to_summary_read(summary: CaseSummary, latest_message_id: int | None) -> SummaryRead:
+    """Build SummaryRead with computed AI-5 outdated status."""
+    is_outdated = latest_message_id is not None and latest_message_id > summary.last_message_id
+    return SummaryRead.model_validate(summary).model_copy(
+        update={
+            "latest_message_id": latest_message_id,
+            "is_outdated": is_outdated,
+        }
+    )
+
+
+async def _lock_case_and_summary(
+    session: AsyncSession,
+    case_id: int,
+    summary_id: int,
+) -> tuple[Case, CaseSummary]:
+    """Lock the parent case first, then the requested summary belonging to that case."""
+    case = await session.scalar(select(Case).where(Case.id == case_id).with_for_update())
+    if case is None:
+        raise NotFoundError("Case not found")
+    summary = await session.scalar(
+        select(CaseSummary)
+        .where(CaseSummary.id == summary_id, CaseSummary.case_id == case_id)
+        .with_for_update()
+    )
+    if summary is None:
+        raise NotFoundError("Summary not found")
+    return case, summary
+
+
+async def get_latest_summary(session: AsyncSession, case_id: int) -> SummaryRead | None:
+    """Return the latest summary for a case, or None when none has been generated yet."""
+    case = await session.get(Case, case_id)
+    if case is None:
+        raise NotFoundError("Case not found")
+    summary = await session.scalar(
+        select(CaseSummary)
+        .where(CaseSummary.case_id == case_id)
+        .order_by(CaseSummary.id.desc())
+        .limit(1)
+    )
+    if summary is None:
+        return None
+    latest_message_id = await _latest_outdating_message_id(session, case_id)
+    return _to_summary_read(summary, latest_message_id)
+
+
+async def generate_summary(
+    agent: User,
+    case_id: int,
+    *,
+    provider: LLMProvider | None = None,
+) -> SummaryRead:
+    """Generate a single-case summary without holding a DB session during the model call."""
+    # Step 1: Validate case, load chat text only, persist PENDING row, and close session.
+    async with SessionFactory() as session:
+        case = await session.get(Case, case_id)
+        if case is None:
+            raise NotFoundError("Case not found")
+        messages = list(
+            await session.scalars(
+                select(Message)
+                .where(
+                    Message.case_id == case_id,
+                    Message.status == MessageStatus.COMPLETE,
+                    Message.sender_type.in_(_CHAT_SENDERS),
+                )
+                .order_by(Message.id)
+            )
+        )
+        eligible = [msg for msg in messages if msg.body and msg.body.strip()]
+        if not eligible:
+            raise ConflictError("Case has no chat messages to summarize")
+
+        human_ids = [msg.id for msg in eligible if msg.sender_type in _OUTDATING_SENDERS]
+        last_message_id = human_ids[-1] if human_ids else eligible[-1].id
+        prompt = build_summary_prompt(eligible, case_id=case_id)
+        estimated_input_tokens = count_messages_tokens(prompt)
+
+        summary = CaseSummary(
+            case_id=case_id,
+            requested_by_id=agent.id,
+            last_message_id=last_message_id,
+            status=SummaryStatus.PENDING,
+        )
+        session.add(summary)
+        await session.commit()
+        summary_id = summary.id
+
+    # Step 2: Run the model outside any database session/transaction.
+    active_provider = provider if provider is not None else get_llm_provider()
+    started_perf = time.perf_counter()
+    parsed: tuple[str, str, str] | None = None
+    try:
+        result = await active_provider.complete(prompt)
+        parsed = parse_summary_output(result.text)
+        call_status = LlmCallStatus.COMPLETE
+        input_tokens = result.input_tokens
+        output_tokens = result.output_tokens
+    except LLMError:
+        call_status = LlmCallStatus.FAILED
+        input_tokens = estimated_input_tokens
+        output_tokens = 0
+    total_ms = elapsed_ms(started_perf)
+
+    # Step 3: Lock summary, apply result only if still PENDING (AI-6), and log usage (OBS-1).
+    async with SessionFactory() as session:
+        case, summary = await _lock_case_and_summary(session, case_id, summary_id)
+        if summary.status == SummaryStatus.PENDING:
+            if parsed is not None:
+                summary.item_details, summary.unclear_points, summary.suggested_question = parsed
+                summary.status = SummaryStatus.READY
+            else:
+                summary.status = SummaryStatus.FAILED
+            case.updated_at = datetime.now(timezone.utc)
+
+        session.add(
+            LlmCall(
+                case_id=case_id,
+                purpose=LlmPurpose.SUMMARY,
+                status=call_status,
+                first_chunk_ms=None,
+                total_ms=total_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+        )
+        await session.commit()
+        request_count = (
+            await session.scalar(select(func.count(LlmCall.id)).where(LlmCall.case_id == case_id))
+            or 0
+        )
+        latest_message_id = await _latest_outdating_message_id(session, case_id)
+
+    log_llm_call(
+        case_id=case_id,
+        purpose=LlmPurpose.SUMMARY,
+        status=call_status,
+        first_chunk_ms=None,
+        total_ms=total_ms,
+        request_count=request_count,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        target_logger=logger,
+    )
+    return _to_summary_read(summary, latest_message_id)
+
+
+async def approve_summary(
+    session: AsyncSession,
+    agent: User,
+    case_id: int,
+    summary_id: int,
+    body: SummaryApprove,
+) -> SummaryRead:
+    """Save agent edits and approve a non-outdated summary (AI-5, AI-6)."""
+    del agent
+    case, summary = await _lock_case_and_summary(session, case_id, summary_id)
+    latest_message_id = await _latest_outdating_message_id(session, case_id)
+    is_outdated = latest_message_id is not None and latest_message_id > summary.last_message_id
+    if summary.status == SummaryStatus.FAILED:
+        raise ConflictError("Failed summary cannot be approved")
+    if summary.status == SummaryStatus.REJECTED:
+        raise ConflictError("Rejected summary cannot be approved")
+    if is_outdated:
+        raise ConflictError("Summary is outdated; generate a new summary")
+
+    summary.item_details = body.item_details
+    summary.unclear_points = body.unclear_points
+    summary.suggested_question = body.suggested_question
+    summary.status = SummaryStatus.APPROVED
+    case.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    return _to_summary_read(summary, latest_message_id)
+
+
+async def reject_summary(
+    session: AsyncSession,
+    agent: User,
+    case_id: int,
+    summary_id: int,
+) -> SummaryRead:
+    """Reject a generated or pending summary (AI-6)."""
+    del agent
+    case, summary = await _lock_case_and_summary(session, case_id, summary_id)
+    latest_message_id = await _latest_outdating_message_id(session, case_id)
+    if summary.status == SummaryStatus.FAILED:
+        raise ConflictError("Failed summary cannot be rejected")
+    if summary.status == SummaryStatus.REJECTED:
+        raise ConflictError("Summary is already rejected")
+
+    summary.status = SummaryStatus.REJECTED
+    case.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    return _to_summary_read(summary, latest_message_id)

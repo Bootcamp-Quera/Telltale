@@ -13,11 +13,13 @@ class SummaryApprove(RequestModel):
 
 
 class SummaryRead(ResponseModel):
-    """Agent-only."""
+    """Agent-only case summary representation with outdated-detection metadata."""
 
     id: int
     case_id: int
     last_message_id: int
+    latest_message_id: int | None = None
+    is_outdated: bool = False
     status: SummaryStatus
     item_details: str | None
     unclear_points: str | None
