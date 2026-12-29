@@ -174,3 +174,8 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 
 - `services/llm.py` implements the `AI-4` token counting helpers (`count_text_tokens`, `count_message_tokens`, `count_messages_tokens`) used by `MockProvider`, `RemoteProvider` fallback estimation, and streaming failure/interruption accounting.
 - `services/assistant.py` records `first_chunk_ms`, `total_ms`, `input_tokens`, `output_tokens`, and `LlmCallStatus` (`complete`, `interrupted`, `failed`) in `llm_calls` via short `SessionFactory()` sessions after streaming ends, and emits structured `app.services.assistant` logs per chat call including per-case `request_count` without secrets or message text (`OBS-1`).
+
+## Task 4.3 assistant prompt notes
+
+- `services/assistant.py` defines `ASSISTANT_SYSTEM_PROMPT` and `build_assistant_prompt(messages, case_id=...)` to enforce the `AI-1` missing-details-only behavior in concise Persian and the `AI-7` / `AGENTS.md` Rule 4 chat-text-only boundary: only `MessageStatus.COMPLETE` `PASSENGER` and `ASSISTANT` messages from that single case are included, ordered chronologically, while non-chat senders, incomplete messages, notes, driver reports, private marks, and cross-case data are excluded.
+- `services/llm.py` enhances `MockProvider.stream_chat` via `_build_mock_chunks` so offline mock replies inspect only passenger (`user`) turns and omit detail categories already stated (color, brand/model, distinctive marks/contents, vehicle location, size/material) while preserving `LLM-2` 4-chunk timing, failure injection, and cancellation semantics.

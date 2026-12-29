@@ -4,6 +4,7 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
+import re
 import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -80,6 +81,94 @@ _MOCK_CHUNKS: tuple[str, ...] = (
     "اگر علامت یا مشخصه‌ی خاصی روی آن وجود دارد، ",
     "یا حدودی می‌دانید کجای خودرو جا مانده است، بنویسید.",
 )
+
+_DETAIL_PATTERNS: dict[str, re.Pattern[str]] = {
+    "color": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"black|white|blue|red|green|yellow|brown|gray|grey|silver|gold|golden|"
+        r"pink|purple|orange|navy|beige|maroon|"
+        r"مشکی|سیاه|سفید|آبی|قرمز|سرخ|سبز|زرد|قهوه‌ای|قهوه\s+ای|خاکستری|طوسی|"
+        r"نقره‌ای|نقره\s+ای|طلایی|صورتی|بنفش|نارنجی|سرمه‌ای|سرمه\s+ای|کرم|بژ|زرشکی|یشمی|فیروزه‌ای|فیروزه\s+ای"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "brand_model": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"apple|iphone|ipad|macbook|airpods|samsung|galaxy|xiaomi|redmi|poco|"
+        r"huawei|honor|sony|lg|asus|lenovo|dell|hp|nokia|motorola|nike|adidas|"
+        r"puma|zara|anker|jbl|model\s+[a-z0-9-]+|brand\s+[a-z0-9-]+|"
+        r"اپل|آیفون|آیپد|مک‌بوک|مک\s+بوک|ایرپاد|سامسونگ|گلکسی|شیائومی|ردمی|پوکو|"
+        r"هواوی|آنر|سونی|ال‌جی|ایسوس|لنوو|دل|اچ‌پی|نوکیا|موتورولا|نایک|نایکی|"
+        r"آدیداس|پوما|زارا|ری‌بن|گوچی|انکر|بیسوس|جی‌بی‌ال|"
+        r"مدل\s+\S+|برند\s+\S+|مارک\s+\S+"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "marks_contents": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"stickers?|scratch(?:es|ed)?|crack(?:ed)?|broken|cover|strap|zipper|"
+        r"cards?|documents?|cash|money|keys?|keychain|logo|engraving|pattern|contents|"
+        r"برچسب|استیکر|خط‌وخش|خط\s+و\s+خش|خراش|ترک|شکست|قاب|کاور|جلد|گارد|"
+        r"بند|زیپ|قفل|کارت|مدارک|پاسپورت|گواهینامه|پول|نقد|کلید|جاکلیدی|آویز|لوگو|نوشته|طرح"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "location": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"seat|rear|backseat|back\s+seat|front|dashboard|trunk|boot|floor|"
+        r"console|door\s+pocket|"
+        r"صندلی|عقب|جلو|داشبورد|صندوق|کف\s+خودرو|کف\s+ماشین|کف\s+پا|"
+        r"زیر\s+صندلی|پشت\s+صندلی|سمت\s+در|کنار\s+در|جیب\s+در|بغل\s+در|کنسول|شاگرد|راننده"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "size_material": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"small|large|medium|tiny|big|leather|fabric|cloth|canvas|metal|plastic|glass|wood|silicone|denim|"
+        r"کوچک|کوچیک|بزرگ|متوسط|چرم|پارچه|برزنت|فلز|پلاستیک|شیشه|چوب|سیلیکون|کتان|جین|مخمل"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+}
+
+_DETAIL_QUESTIONS: dict[str, str] = {
+    "color": "لطفاً بفرمایید رنگ وسیله چه بوده است؟ ",
+    "brand_model": "لطفاً اگر برند یا مدل آن را به خاطر دارید بنویسید. ",
+    "marks_contents": "اگر علامت خاصی مثل برچسب، خط‌وخش یا محتویات داخل آن یادتان هست بفرمایید. ",
+    "location": "آیا حدودی می‌دانید وسیله کجای خودرو (مثل صندلی عقب، جلو یا صندوق) جا مانده است؟ ",
+    "size_material": "اندازه یا جنس وسیله (مثلاً چرم، پارچه یا فلز) را هم بفرمایید. ",
+}
+
+
+def _build_mock_chunks(messages: Sequence[ChatMessage]) -> tuple[str, ...]:
+    """Build 4 deterministic Persian follow-up chunks asking only for missing details (AI-1, LLM-2)."""
+    passenger_text = "\n".join(msg.content for msg in messages if msg.role == "user")
+    if not passenger_text.strip():
+        return _MOCK_CHUNKS
+
+    missing = [key for key, pattern in _DETAIL_PATTERNS.items() if not pattern.search(passenger_text)]
+    if len(missing) == len(_DETAIL_PATTERNS):
+        return _MOCK_CHUNKS
+    if not missing:
+        return (
+            "ممنون از توضیحات کامل شما! ",
+            "جزئیات اصلی وسیله ثبت شده است. ",
+            "اگر نکته‌ی تکمیلی دیگری به خاطرتان آمد بفرمایید، ",
+            "در غیر این صورت می‌توانید درخواست اتصال به پشتیبان را ثبت کنید.",
+        )
+    if len(missing) == 1:
+        return (
+            "ممنون از توضیحاتی که تا اینجا دادید. ",
+            "برای تکمیل بررسی، ",
+            _DETAIL_QUESTIONS[missing[0]],
+            "همین مورد برای پیگیری خیلی کمک‌کننده است.",
+        )
+    return (
+        "ممنون از اطلاعاتی که تا اینجا دادید. ",
+        _DETAIL_QUESTIONS[missing[0]],
+        _DETAIL_QUESTIONS[missing[1]],
+        "پاسخ به همین موارد برای تطبیق سریع‌تر خیلی کمک می‌کند.",
+    )
 
 _MOCK_SUMMARY = (
     "جزئیات وسیله: مسافر گزارش گم شدن یک وسیله در خودرو را ثبت کرده است.\n"
@@ -183,7 +272,8 @@ class MockProvider:
         if self._fail_after_chunks == 0:
             raise LLMError("Mock model is unavailable")
 
-        for index, chunk_text in enumerate(_MOCK_CHUNKS, start=1):
+        chunks = _build_mock_chunks(messages)
+        for index, chunk_text in enumerate(chunks, start=1):
             if await _wait_with_cancel(self._chunk_delay_seconds, cancel):
                 return
             yield TextChunk(text=chunk_text)
@@ -198,7 +288,7 @@ class MockProvider:
         yield StreamEnd(
             model=self._model,
             input_tokens=count_messages_tokens(messages),
-            output_tokens=count_text_tokens("".join(_MOCK_CHUNKS)),
+            output_tokens=count_text_tokens("".join(chunks)),
         )
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
