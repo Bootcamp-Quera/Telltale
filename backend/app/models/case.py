@@ -59,6 +59,10 @@ class Case(CreatedAtMixin, Base):
 
     __mapper_args__ = {"version_id_col": version, "eager_defaults": True}
 
+    @property
+    def passenger(self) -> User:
+        return self.trip.passenger
+
 
 class Message(CreatedAtMixin, Base):
     """Text the passenger can see. Internal notes are kept in their own table."""

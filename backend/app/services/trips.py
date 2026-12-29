@@ -1,4 +1,4 @@
-"""List a passenger's own trips, and the cars agents can choose from."""
+"""List a passenger's own trips and the cars agents can choose from."""
 
 from collections.abc import Sequence
 
@@ -10,7 +10,7 @@ from app.models import Trip, Vehicle
 
 
 async def list_trips(session: AsyncSession, passenger_id: int) -> Sequence[Trip]:
-    """Newest first."""
+    """Return the passenger's trips, newest first."""
     trips = await session.scalars(
         select(Trip)
         .where(Trip.passenger_id == passenger_id)
@@ -21,5 +21,6 @@ async def list_trips(session: AsyncSession, passenger_id: int) -> Sequence[Trip]
 
 
 async def list_vehicles(session: AsyncSession) -> Sequence[Vehicle]:
+    """Return vehicles in a stable order for agent forms."""
     vehicles = await session.scalars(select(Vehicle).order_by(Vehicle.model, Vehicle.id))
     return vehicles.all()

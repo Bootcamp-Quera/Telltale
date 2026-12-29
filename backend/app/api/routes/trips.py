@@ -1,4 +1,4 @@
-"""Endpoints for a passenger's trips and the agents' car list."""
+"""Endpoints for a passenger's trips and the agents' vehicle list."""
 
 from collections.abc import Sequence
 

@@ -4,12 +4,12 @@ React, TypeScript, Tailwind CSS. The root `AGENTS.md` applies too. Only the fold
 
 ## Structure
 
-| Folder | Holds | Must not |
-|---|---|---|
-| `src/app/` | Routes, login guard, app setup | Hold feature logic |
+| Folder                 | Holds                                         | Must not                    |
+| ---------------------- | --------------------------------------------- | --------------------------- |
+| `src/app/`             | Routes, login guard, app setup                | Hold feature logic          |
 | `src/features/<name>/` | One feature's components, hooks and API calls | Import from another feature |
-| `src/components/` | UI used by at least two features | Call the API |
-| `src/lib/` | API client, SSE reader, helpers | Contain UI |
+| `src/components/`      | UI used by at least two features              | Call the API                |
+| `src/lib/`             | API client, SSE reader, helpers               | Contain UI                  |
 
 Features: `auth`, `trips`, `chat`, `panel`, `items`.
 
