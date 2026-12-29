@@ -66,7 +66,7 @@ BE is backend, FE is frontend. Tick a task when its code, tests and docs are fin
 | [x] | 4.2 | BE: token counter, and timing and usage log | AI-4, OBS-1 | 2.3 streaming (Sarina) |
 | [x] | 4.3 | BE: prompt that asks only for missing details | AI-1 | 2.3 streaming (Sarina) |
 | [x] | 4.4 | BE: recovery after a model or backend crash | REL-1, HAND-4 | 2.3 streaming (Sarina) |
-| [ ] | 4.5 | BE: summary input within 180 tokens | AI-3, AI-7 | 4.2 token counter and log |
+| [x] | 4.5 | BE: summary input within 180 tokens | AI-3, AI-7 | 4.2 token counter and log |
 | [ ] | 4.6 | BE: create, edit, approve, reject and outdate summaries | AI-2, AI-5, AI-6, AI-8 | 2.4 agent handover (Sarina)<br>4.5 summary input |
 | [ ] | 4.7 | FE: summary box in the panel | AI-2, AI-5, AI-6, AI-7, AI-8 | 2.9 support panel (Sarina)<br>4.6 summaries API |
 

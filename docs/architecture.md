@@ -78,7 +78,7 @@ Telltale/
 │       ├── db/         base, session
 │       ├── models/     user, trip, case, item, event, llm, enums
 │       ├── schemas/    user, trip, case, message, item, reservation, event, summary
-│       ├── services/   auth, trips, cases, messages, items, reservations, assistant, llm
+│       ├── services/   auth, trips, cases, messages, items, reservations, assistant, summaries, llm
 │       └── api/
 │           ├── deps.py
 │           ├── router.py
@@ -185,3 +185,9 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - `services/assistant.py` provides `recover_orphaned_streams` (called on startup from `lifespan` in `main.py`) to transition leftover `MessageStatus.STREAMING` assistant rows to `MessageStatus.INTERRUPTED` with an empty `body`, refresh `case.updated_at` (bumping `version` for `/api/events`), and record `LlmCallStatus.INTERRUPTED` rows while keeping passenger messages intact for `/assistant/retry` or `/request-agent` (`REL-1`, `HAND-4`).
 - `recover_stale_case_streams` performs multi-worker-safe defensive recovery under `Case` row locks (`with_for_update`) when reading message history (`services/messages.py`), requesting an agent (`services/cases.py`), or starting/retrying a stream (`services/assistant.py`), targeting only `STREAMING` rows older than `STALE_STREAM_TIMEOUT_SECONDS` while active streams periodically refresh their timestamp (`STREAM_HEARTBEAT_INTERVAL_SECONDS`).
 - `stream_assistant` shields `asyncio.CancelledError` and `GeneratorExit` DB cleanup with `anyio.CancelScope(shield=True)` in short `SessionFactory()` sessions, marks mid-stream provider errors (`LLMError`) as `MessageStatus.INTERRUPTED` with `LlmCallStatus.FAILED`, and locks `Case` on completion so `sse("done", ...)` is emitted only when persisted as `MessageStatus.COMPLETE` (otherwise `sse("interrupted", ...)`).
+
+## Task 4.5 summary input notes
+
+- `services/summaries.py` defines `SUMMARY_MAX_INPUT_TOKENS = 180`, `SUMMARY_SYSTEM_PROMPT`, and `build_summary_prompt(messages, *, case_id=None, max_tokens=SUMMARY_MAX_INPUT_TOKENS)` without FastAPI or database dependencies.
+- Enforces the `AI-7` and `AGENTS.md` Rule 4 single-case chat-text-only boundary: accepts only chronological `MessageStatus.COMPLETE` non-blank `PASSENGER`, `ASSISTANT`, and `AGENT` chat messages from one case, raises `ValueError` on mixed or foreign `case_id`s, and excludes system messages, incomplete/streaming rows, internal notes, driver reports, and private marks.
+- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns into a single condensed `user` message (saving per-message overhead), and uses balanced head-and-tail turn anchoring plus AI-4 span-safe trimming so both earliest item details and latest corrections are preserved in Persian and English chats.
