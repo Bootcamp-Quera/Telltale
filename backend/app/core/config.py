@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_model: str = "openai/gpt-4o-mini"
+    llm_mock_fail_after_chunks: int | None = Field(default=None, ge=0)
+
+    @field_validator("llm_mock_fail_after_chunks", mode="before")
+    @classmethod
+    def empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("secret_key")
     @classmethod
