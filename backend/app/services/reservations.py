@@ -86,6 +86,7 @@ async def reserve_item(
                 status=MessageStatus.COMPLETE,
             )
         )
+        case.updated_at = datetime.now(timezone.utc)
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -147,7 +148,8 @@ async def cancel_reservation(
             status=MessageStatus.COMPLETE,
         )
     )
-
+    case.updated_at = datetime.now(timezone.utc)
+    
     try:
         await session.commit()
     except IntegrityError as exc:
