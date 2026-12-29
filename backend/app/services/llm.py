@@ -4,6 +4,7 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -195,10 +196,47 @@ class RemoteProvider:
         *,
         cancel: asyncio.Event | None = None,
     ) -> AsyncIterator[TextChunk | StreamEnd]:
-        raise NotImplementedError("RemoteProvider.stream_chat is not implemented yet")
+        async def generate() -> AsyncIterator[TextChunk | StreamEnd]:
+            try:
+                from openai import AsyncOpenAI
+                client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
+                started = time.perf_counter()
+                stream = await client.chat.completions.create(
+                    model=self._model,
+                    messages=[{"role": m.role, "content": m.content} for m in messages],
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                input_tokens = output_tokens = 0
+                async for part in stream:
+                    if cancel and cancel.is_set():
+                        await stream.close()
+                        return
+                    if part.choices and part.choices[0].delta.content:
+                        value = part.choices[0].delta.content
+                        yield TextChunk(value)
+                        output_tokens += _token_count(value)
+                    if part.usage:
+                        input_tokens = part.usage.prompt_tokens
+                        output_tokens = part.usage.completion_tokens
+                yield StreamEnd(self._model, input_tokens, output_tokens)
+            except Exception as exc:
+                raise LLMError("The language model request failed") from exc
+        return generate()
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
-        raise NotImplementedError("RemoteProvider.complete is not implemented yet")
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
+            result = await client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": m.role, "content": m.content} for m in messages],
+            )
+            text = result.choices[0].message.content or ""
+            usage = result.usage
+            return TextResult(text, usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0)
+        except Exception as exc:
+            raise LLMError("The language model request failed") from exc
 
 
 def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
@@ -207,3 +245,8 @@ def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
     if resolved.llm_mode == "mock":
         return MockProvider(fail_after_chunks=resolved.llm_mock_fail_after_chunks)
     return RemoteProvider(resolved)
+
+
+
+def _token_count(value: str) -> int:
+    return max(1, (len(value) + 3) // 4)
