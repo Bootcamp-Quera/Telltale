@@ -1,17 +1,112 @@
 """Assistant streaming. Only complete output is committed as a complete response."""
 import asyncio
+import logging
+import time
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import SessionFactory
 from app.models import Case, Message, Trip, LlmCall
 from app.models.enums import CaseStatus, LlmCallStatus, LlmPurpose, MessageStatus, SenderType
-from app.services.llm import get_llm_provider, ChatMessage, TextChunk, StreamEnd
+from app.services.llm import (
+    ChatMessage,
+    StreamEnd,
+    TextChunk,
+    count_messages_tokens,
+    count_text_tokens,
+    get_llm_provider,
+)
 from app.services.events import sse
+
+logger = logging.getLogger(__name__)
+
+
+def _elapsed_ms(started_perf: float) -> int:
+    """Return non-negative elapsed milliseconds since started_perf."""
+    return max(0, int((time.perf_counter() - started_perf) * 1000))
+
+
+def _log_llm_call(
+    *,
+    case_id: int,
+    purpose: LlmPurpose,
+    status: LlmCallStatus,
+    first_chunk_ms: int | None,
+    total_ms: int,
+    request_count: int,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Emit structured observability log for an LLM call without secrets or message text."""
+    level = logging.ERROR if status == LlmCallStatus.FAILED else logging.INFO
+    logger.log(
+        level,
+        "llm_call case_id=%s purpose=%s status=%s first_chunk_ms=%s total_ms=%s request_count=%s input_tokens=%s output_tokens=%s",
+        case_id,
+        purpose.value,
+        status.value,
+        first_chunk_ms,
+        total_ms,
+        request_count,
+        input_tokens,
+        output_tokens,
+        extra={
+            "event": "llm_call",
+            "case_id": case_id,
+            "purpose": purpose.value,
+            "status": status.value,
+            "first_chunk_ms": first_chunk_ms,
+            "total_ms": total_ms,
+            "request_count": request_count,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        },
+    )
+
+
+async def _save_llm_call_and_log(
+    session: AsyncSession,
+    *,
+    case_id: int,
+    status: LlmCallStatus,
+    first_chunk_ms: int | None,
+    total_ms: int,
+    input_tokens: int,
+    output_tokens: int,
+) -> int:
+    """Persist an LlmCall row, commit the short session, and emit the OBS-1 log."""
+    session.add(
+        LlmCall(
+            case_id=case_id,
+            purpose=LlmPurpose.CHAT,
+            status=status,
+            first_chunk_ms=first_chunk_ms,
+            total_ms=total_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+    )
+    await session.commit()
+    request_count = (
+        await session.scalar(select(func.count(LlmCall.id)).where(LlmCall.case_id == case_id))
+        or 0
+    )
+    _log_llm_call(
+        case_id=case_id,
+        purpose=LlmPurpose.CHAT,
+        status=status,
+        first_chunk_ms=first_chunk_ms,
+        total_ms=total_ms,
+        request_count=request_count,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    return request_count
 
 
 async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: bool = False):
     cancel = asyncio.Event()
-    started = datetime.now(timezone.utc)
+    started_perf = time.perf_counter()
     assistant_id = None
     async with SessionFactory() as session:
         case = await session.scalar(
@@ -73,7 +168,10 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
 
     output = ""
     completed = False
+    first_chunk_ms: int | None = None
+    estimated_input_tokens = count_messages_tokens(prompt)
     input_tokens = output_tokens = 0
+    llm_call_recorded = False
     try:
         async for part in provider.stream_chat(prompt, cancel=cancel):
             async with SessionFactory() as check:
@@ -88,11 +186,14 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
                     cancel.set()
                     break
             if isinstance(part, TextChunk):
+                if first_chunk_ms is None:
+                    first_chunk_ms = _elapsed_ms(started_perf)
                 output += part.text
                 yield sse("token", {"text": part.text, "message_id": assistant_id})
             elif isinstance(part, StreamEnd):
                 completed = True
                 input_tokens, output_tokens = part.input_tokens, part.output_tokens
+        total_ms = _elapsed_ms(started_perf)
         async with SessionFactory() as session:
             row = await session.get(Message, assistant_id)
             case = await session.get(Case, case_id)
@@ -105,31 +206,82 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
                     row.body = output
                     row.status = MessageStatus.COMPLETE
                     case.updated_at = datetime.now(timezone.utc)
-                    session.add(LlmCall(case_id=case_id, purpose=LlmPurpose.CHAT, status=LlmCallStatus.COMPLETE,
-                                        first_chunk_ms=None, total_ms=int((datetime.now(timezone.utc)-started).total_seconds()*1000),
-                                        input_tokens=input_tokens, output_tokens=output_tokens))
+                    call_status = LlmCallStatus.COMPLETE
+                    final_input_tokens, final_output_tokens = input_tokens, output_tokens
                 else:
                     row.status = MessageStatus.INTERRUPTED
-                    session.add(LlmCall(case_id=case_id, purpose=LlmPurpose.CHAT, status=LlmCallStatus.INTERRUPTED,
-                                        first_chunk_ms=None, total_ms=int((datetime.now(timezone.utc)-started).total_seconds()*1000),
-                                        input_tokens=input_tokens, output_tokens=output_tokens))
-                await session.commit()
+                    call_status = LlmCallStatus.INTERRUPTED
+                    final_input_tokens = input_tokens if completed else estimated_input_tokens
+                    final_output_tokens = output_tokens if completed else count_text_tokens(output)
+                await _save_llm_call_and_log(
+                    session,
+                    case_id=case_id,
+                    status=call_status,
+                    first_chunk_ms=first_chunk_ms,
+                    total_ms=total_ms,
+                    input_tokens=final_input_tokens,
+                    output_tokens=final_output_tokens,
+                )
+                llm_call_recorded = True
         if completed:
             yield sse("done", {"message_id": assistant_id})
         else:
             yield sse("interrupted", {"message_id": assistant_id})
     except asyncio.CancelledError:
         cancel.set()
-        async with SessionFactory() as session:
-            row = await session.get(Message, assistant_id) if assistant_id else None
-            if row and row.status == MessageStatus.STREAMING:
-                row.status = MessageStatus.INTERRUPTED
-                await session.commit()
+        if not llm_call_recorded and assistant_id is not None:
+            total_ms = _elapsed_ms(started_perf)
+            final_output_tokens = count_text_tokens(output)
+            async with SessionFactory() as session:
+                row = await session.get(Message, assistant_id)
+                if row and row.status == MessageStatus.STREAMING:
+                    row.status = MessageStatus.INTERRUPTED
+                if row:
+                    await _save_llm_call_and_log(
+                        session,
+                        case_id=case_id,
+                        status=LlmCallStatus.INTERRUPTED,
+                        first_chunk_ms=first_chunk_ms,
+                        total_ms=total_ms,
+                        input_tokens=estimated_input_tokens,
+                        output_tokens=final_output_tokens,
+                    )
+                    llm_call_recorded = True
+                else:
+                    await session.commit()
         raise
     except Exception:
-        async with SessionFactory() as session:
-            row = await session.get(Message, assistant_id) if assistant_id else None
-            if row:
-                row.status = MessageStatus.INTERRUPTED
-                await session.commit()
+        if not llm_call_recorded:
+            total_ms = _elapsed_ms(started_perf)
+            final_output_tokens = count_text_tokens(output)
+            try:
+                async with SessionFactory() as session:
+                    row = await session.get(Message, assistant_id) if assistant_id else None
+                    if row and row.status == MessageStatus.STREAMING:
+                        row.status = MessageStatus.INTERRUPTED
+                    if row:
+                        await _save_llm_call_and_log(
+                            session,
+                            case_id=case_id,
+                            status=LlmCallStatus.FAILED,
+                            first_chunk_ms=first_chunk_ms,
+                            total_ms=total_ms,
+                            input_tokens=estimated_input_tokens,
+                            output_tokens=final_output_tokens,
+                        )
+                        llm_call_recorded = True
+                    else:
+                        await session.commit()
+            except Exception:
+                logger.warning("Failed to persist failed LlmCall record for case_id=%s", case_id)
+                _log_llm_call(
+                    case_id=case_id,
+                    purpose=LlmPurpose.CHAT,
+                    status=LlmCallStatus.FAILED,
+                    first_chunk_ms=first_chunk_ms,
+                    total_ms=total_ms,
+                    request_count=0,
+                    input_tokens=estimated_input_tokens,
+                    output_tokens=final_output_tokens,
+                )
         yield sse("error", {"message": "Assistant is temporarily unavailable"})

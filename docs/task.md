@@ -63,7 +63,7 @@ BE is backend, FE is frontend. Tick a task when its code, tests and docs are fin
 | Done | # | Task | Requirements | Depends on |
 |---|---|---|---|---|
 | [x] | 4.1 | BE: mock model, 4 chunks in 4 seconds, can break after the second | LLM-2, LLM-3 | Nothing, can start now |
-| [ ] | 4.2 | BE: token counter, and timing and usage log | AI-4, OBS-1 | 2.3 streaming (Sarina) |
+| [x] | 4.2 | BE: token counter, and timing and usage log | AI-4, OBS-1 | 2.3 streaming (Sarina) |
 | [ ] | 4.3 | BE: prompt that asks only for missing details | AI-1 | 2.3 streaming (Sarina) |
 | [ ] | 4.4 | BE: recovery after a model or backend crash | REL-1, HAND-4 | 2.3 streaming (Sarina) |
 | [ ] | 4.5 | BE: summary input within 180 tokens | AI-3, AI-7 | 4.2 token counter and log |

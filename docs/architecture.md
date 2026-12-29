@@ -10,7 +10,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Session per request (`SessionDep`), clean shutdown, Alembic with a first migration  | Implemented                                                                          |
 | Error types (`core/errors.py`) and API exception handlers (`main.py`)               | Implemented                                                                          |
 | CORS middleware in `main.py`, origins from `CORS_ORIGINS`                           | Implemented                                                                          |
-| `services/llm.py`                                                                   | Provider contract, deterministic offline mock, and OpenAI-compatible remote provider |
+| `services/llm.py`                                                                   | Provider contract, deterministic mock, remote provider, and AI-4 token counter       |
 | Password hashing and JWT (`core/security.py`), user and role checks (`api/deps.py`) | Implemented                                                                          |
 | `POST /api/auth/login`, `GET /api/auth/me`                                          | Implemented                                                                          |
 | Case, message, assistant, trip and live-update services/routes                      | Implemented for Task 2                                                               |
@@ -169,3 +169,8 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - Internal notes remain in `internal_notes`; passenger message APIs never query or serialize them.
 - `/api/events` polls PostgreSQL once per second and scopes updates to the authenticated user. This avoids adding a broker and works across backend workers.
 - The frontend uses a single typed API client, Persian RTL layouts, per-user/per-case local drafts, and `react-markdown` without raw HTML support.
+
+## Task 4.2 observability and token counting notes
+
+- `services/llm.py` implements the `AI-4` token counting helpers (`count_text_tokens`, `count_message_tokens`, `count_messages_tokens`) used by `MockProvider`, `RemoteProvider` fallback estimation, and streaming failure/interruption accounting.
+- `services/assistant.py` records `first_chunk_ms`, `total_ms`, `input_tokens`, `output_tokens`, and `LlmCallStatus` (`complete`, `interrupted`, `failed`) in `llm_calls` via short `SessionFactory()` sessions after streaming ends, and emits structured `app.services.assistant` logs per chat call including per-case `request_count` without secrets or message text (`OBS-1`).
