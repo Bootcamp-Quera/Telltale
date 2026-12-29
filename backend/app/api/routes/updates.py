@@ -38,7 +38,7 @@ async def events(user: CurrentUser, since: datetime | None = Query(default=None)
                 yield sse("case_update", payload)
             now = asyncio.get_running_loop().time()
             if not emitted and now - last_heartbeat >= 10:
-                yield ": keepalive\\n\\n"
+                yield ": keepalive\n\n"
                 last_heartbeat = now
             await asyncio.sleep(1)
     return StreamingResponse(generate(), media_type="text/event-stream",

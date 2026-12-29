@@ -402,6 +402,28 @@ async def _finalize_aborted_stream(
         await session.commit()
         return False
 
+# The event loop keeps only weak references to tasks, so hold them until they finish.
+_cleanup_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _mark_interrupted(message_id: int) -> None:
+    async with SessionFactory() as session:
+        row = await session.get(Message, message_id, with_for_update=True)
+        if row and row.status == MessageStatus.STREAMING:
+            row.status = MessageStatus.INTERRUPTED
+            await session.commit()
+
+
+def _interrupt_in_background(message_id: int) -> None:
+    """Free the chat after a disconnect.
+
+    The request is already cancelled, so any await in it is cancelled too. A separate
+    task isn't.
+    """
+    task = asyncio.create_task(_mark_interrupted(message_id))
+    _cleanup_tasks.add(task)
+    task.add_done_callback(_cleanup_tasks.discard)
+
 
 async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: bool = False):
     cancel = asyncio.Event()
@@ -469,8 +491,13 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
         row.created_at = datetime.now(timezone.utc)
         session.add(row)
         try:
-            await session.commit()
+            await session.flush()
             assistant_id = row.id
+            await session.commit()
+        except asyncio.CancelledError:
+            if assistant_id is not None:
+                _interrupt_in_background(assistant_id)
+            raise
         except Exception:
             await session.rollback()
             yield sse("error", {"message": "Assistant response could not be started"})

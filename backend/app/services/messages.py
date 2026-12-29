@@ -89,11 +89,18 @@ async def save_agent_reply(session: AsyncSession, agent: User, case_id: int, bod
     return message
 
 
+async def _find_note(session: AsyncSession, agent: User, case_id: int, client_id: UUID) -> InternalNote | None:
+    """The note with its author loaded, because the response includes the author."""
+    return await session.scalar(select(InternalNote).options(joinedload(InternalNote.author)).where(
+        InternalNote.case_id == case_id, InternalNote.author_id == agent.id,
+        InternalNote.client_note_id == client_id))
+
+
 async def add_note(session: AsyncSession, agent: User, case_id: int, body: str, client_id: UUID) -> InternalNote:
     case = await session.get(Case, case_id)
     if not case:
         raise NotFoundError("Case not found")
-    existing = await session.scalar(select(InternalNote).where(InternalNote.case_id == case_id, InternalNote.author_id == agent.id, InternalNote.client_note_id == client_id))
+    existing = await _find_note(session, agent, case_id, client_id)
     if existing:
         return existing
     note = InternalNote(case_id=case_id, author_id=agent.id, client_note_id=client_id, body=body)
@@ -103,14 +110,11 @@ async def add_note(session: AsyncSession, agent: User, case_id: int, body: str, 
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        existing = await session.scalar(select(InternalNote).where(
-            InternalNote.case_id == case_id, InternalNote.author_id == agent.id,
-            InternalNote.client_note_id == client_id))
+        existing = await _find_note(session, agent, case_id, client_id)
         if existing:
             return existing
         raise ConflictError("Note could not be saved")
-    await session.refresh(note)
-    return note
+    return await _find_note(session, agent, case_id, client_id)
 
 
 async def list_notes(session: AsyncSession, case_id: int) -> list[InternalNote]:

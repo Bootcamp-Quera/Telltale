@@ -16,6 +16,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Case, message, assistant, trip and live-update services/routes                      | Implemented for Task 2                                                               |
 | `GET /api/trips` (passenger), `GET /api/vehicles` (agent)                           | Implemented                                                                          |
 | Seed data (`migrations/seed.py`)                                                    | Implemented                                                                          |
+| Login, session handling and trips page frontend                                     | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
 | Provider/SSE unit tests and development seed                                        | Implemented                                                                          |
 
@@ -211,3 +212,10 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
   - Supports one-click generation (`POST /api/cases/{case_id}/summaries`, `AI-2`), editable Persian `<label>` + `<textarea>` fields for `item_details`, `unclear_points`, and `suggested_question`, and `approve` / `reject` actions (`AI-6`) while protecting dirty agent edits and already approved summaries from live refreshes or late generation replies.
   - Detects outdated summaries (`AI-5`) from both `summary.is_outdated` and newer `passenger` / `agent` messages (`m.id > summary.last_message_id`), warning the agent and disabling approval until regenerated.
   - Renders distinct loading, empty, status badge, error, and non-blocking model-outage states (`PANEL-4`, `AI-8`) with retry controls inside the summary box so claim, transfer, passenger replies, and internal notes continue working normally.
+
+## Frontend session, pages and drafts
+
+- `features/auth/useSession.ts` owns the login state. Only a `401` for the current token ends the session. When the server can't be reached, the token is kept and the user can retry.
+- `lib/api.ts` turns error codes into Persian text. The backend's `message` is for developers and is not shown.
+- Passenger pages live in the URL hash (`app/route.ts`): `#/trips`, `#/reports`, `#/reports/<case ID>` and `#/reports/new/<trip ID>`. After an expired session, the same user returns to the same page; a different user starts at the trips page.
+- Drafts are in `localStorage`, keyed by user and case, or by user alone for a report that is not submitted yet. Logging out keeps them for that account.
