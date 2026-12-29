@@ -1,16 +1,21 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.session import engine
+from app.services.assistant import recover_orphaned_streams
+
+logger = logging.getLogger(__name__)
 
 _HTTP_STATUS_CODES = {
     401: "unauthorized",
@@ -60,6 +65,12 @@ def register_exception_handlers(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    try:
+        recovered = await recover_orphaned_streams()
+        if recovered:
+            logger.info("Recovered %s orphaned assistant stream(s) on startup", recovered)
+    except (SQLAlchemyError, OSError) as exc:
+        logger.warning("Skipped startup orphaned stream recovery: %s", exc)
     yield
     await engine.dispose()
 
