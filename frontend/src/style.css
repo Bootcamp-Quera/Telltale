@@ -79,6 +79,10 @@ button:disabled {
   background: #edf1ff;
   color: #3158d8;
 }
+.danger {
+  background: #fff0f0;
+  color: #bd3c3c;
+}
 .content {
   max-width: 1200px;
   margin: 0 auto;
@@ -400,6 +404,96 @@ textarea {
   border: 0;
   border-top: 1px solid #edf0f5;
   margin: 20px 0;
+}
+.summary-box {
+  background: #f9faff;
+  border: 1px solid #e2e7f5;
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: start;
+}
+.summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.summary-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.summary-title h3 {
+  margin: 0;
+}
+.summary-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.summary-badge.pending {
+  background: #f1f3f8;
+  color: #59647b;
+}
+.summary-badge.ready {
+  background: #edf1ff;
+  color: #3158d8;
+}
+.summary-badge.approved {
+  background: #e7f7f1;
+  color: #166534;
+}
+.summary-badge.rejected,
+.summary-badge.failed {
+  background: #fff0f0;
+  color: #bd3c3c;
+}
+.summary-badge.outdated {
+  background: #fff4db;
+  color: #8a5a14;
+}
+.summary-warning {
+  background: #fff9e9;
+  border: 1px solid #f0d794;
+  color: #7a4f0c;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.summary-notice {
+  background: #fff5f5;
+  border: 1px solid #f3caca;
+  color: #8f2d2d;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.7;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.summary-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.summary-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 @media (max-width: 850px) {
   .passenger-grid,

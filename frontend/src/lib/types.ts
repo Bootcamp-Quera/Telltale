@@ -43,3 +43,26 @@ export type Note = {
   created_at: string
 }
 export type Agent = { id: number; display_name: string }
+export type SummaryStatus =
+  | 'pending'
+  | 'ready'
+  | 'approved'
+  | 'rejected'
+  | 'failed'
+export type Summary = {
+  id: number
+  case_id: number
+  last_message_id: number
+  latest_message_id: number | null
+  is_outdated: boolean
+  status: SummaryStatus
+  item_details: string | null
+  unclear_points: string | null
+  suggested_question: string | null
+  created_at: string
+}
+export type SummaryApprovePayload = {
+  item_details: string
+  unclear_points: string
+  suggested_question: string
+}

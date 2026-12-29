@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, draftKey } from '../../lib/api'
 import type { Agent, Case, Message, Note, User } from '../../lib/types'
+import SummaryBox from './SummaryBox'
 const itemLabels: Record<string, string> = {
   headphones: 'هدفون',
   phone: 'موبایل',
@@ -23,6 +24,7 @@ type HistoryEntry = {
 }
 export default function Panel({ user }: { user: User }) {
   const activeRef = useRef<Case | null>(null)
+  const selectedCaseIdRef = useRef<number | null>(null)
   const [queue, setQueue] = useState<Queue>('waiting'),
     [cases, setCases] = useState<Case[]>([]),
     [active, setActive] = useState<Case | null>(null),
@@ -36,7 +38,8 @@ export default function Panel({ user }: { user: User }) {
     [filter, setFilter] = useState(''),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(''),
-    [transfer, setTransfer] = useState('')
+    [transfer, setTransfer] = useState(''),
+    [summaryRefreshTick, setSummaryRefreshTick] = useState(0)
   const queues = [
     { id: 'waiting' as const, label: 'در انتظار کارشناس' },
     { id: 'mine' as const, label: 'پرونده‌های من' },
@@ -58,9 +61,15 @@ export default function Panel({ user }: { user: User }) {
       ])
       setCases(rows)
       setAgents(ag)
-      if (active) {
-        const fresh = await api<Case>(`/cases/${active.id}/agent`)
-        setActive((old) => (old && fresh.version >= old.version ? fresh : old))
+      const current = activeRef.current
+      if (current && selectedCaseIdRef.current === current.id) {
+        const fresh = await api<Case>(`/cases/${current.id}/agent`)
+        if (selectedCaseIdRef.current !== current.id) return
+        setActive((old) =>
+          old && old.id === fresh.id && fresh.version >= old.version
+            ? fresh
+            : old,
+        )
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'خطا در دریافت پرونده‌ها')
@@ -104,8 +113,19 @@ export default function Panel({ user }: { user: User }) {
     }
   }, [])
   async function open(c: Case) {
+    const isSwitchingCase = selectedCaseIdRef.current !== c.id
+    selectedCaseIdRef.current = c.id
     setActive(c)
     setError('')
+    if (isSwitchingCase) {
+      setMessages([])
+      setNotes([])
+      setHistory([])
+      setReply(localStorage.getItem(draftKey(user.id, c.id, 'reply')) ?? '')
+      setNote(localStorage.getItem(draftKey(user.id, c.id, 'note')) ?? '')
+    } else {
+      setSummaryRefreshTick((tick) => tick + 1)
+    }
     try {
       const [detail, msg, n, h] = await Promise.all([
         api<Case>(`/cases/${c.id}/agent`),
@@ -124,13 +144,17 @@ export default function Panel({ user }: { user: User }) {
           }>
         >(`/cases/${c.id}/history`),
       ])
-      setActive(detail)
+      if (selectedCaseIdRef.current !== c.id) return
+      setActive((old) =>
+        old && old.id === detail.id && old.version > detail.version
+          ? old
+          : detail,
+      )
       setMessages(msg)
       setNotes(n)
       setHistory(h)
-      setReply(localStorage.getItem(draftKey(user.id, c.id, 'reply')) ?? '')
-      setNote(localStorage.getItem(draftKey(user.id, c.id, 'note')) ?? '')
     } catch (e) {
+      if (selectedCaseIdRef.current !== c.id) return
       setError(String(e))
     }
   }
@@ -216,8 +240,12 @@ export default function Panel({ user }: { user: User }) {
                 key={q.id}
                 className={queue === q.id ? 'tab active' : 'tab'}
                 onClick={() => {
+                  selectedCaseIdRef.current = null
                   setQueue(q.id)
                   setActive(null)
+                  setMessages([])
+                  setNotes([])
+                  setHistory([])
                 }}
               >
                 {q.label}
@@ -314,6 +342,12 @@ export default function Panel({ user }: { user: User }) {
                   </div>
                 )}
               </div>
+              <SummaryBox
+                key={active.id}
+                caseId={active.id}
+                messages={messages}
+                refreshTick={summaryRefreshTick}
+              />
               <h3>گفت‌وگو با مسافر</h3>
               <div className='messages agent-messages'>
                 {messages.map((m) => (
