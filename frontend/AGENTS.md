@@ -1,6 +1,6 @@
 # Frontend: AGENTS.md
 
-React, TypeScript, Tailwind CSS. The root `AGENTS.md` applies too. Only the folders exist so far.
+React, TypeScript, Tailwind CSS. The root `AGENTS.md` applies too.
 
 ## Structure
 

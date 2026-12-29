@@ -1,29 +1,87 @@
 const base = import.meta.env.VITE_API_BASE_URL ?? ''
 export const tokenKey = 'telltale.token'
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = localStorage.getItem(tokenKey)
+export const unauthorizedEvent = 'telltale:unauthorized'
+
+export const getToken = () => localStorage.getItem(tokenKey)
+export const setToken = (token: string) => localStorage.setItem(tokenKey, token)
+export const clearToken = () => localStorage.removeItem(tokenKey)
+
+export class ApiError extends Error {
+  constructor(
+    /** 0 when no response arrived, so the result of the request is unknown. */
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+// The backend's messages are for developers. Users see these instead.
+const messages: Record<string, string> = {
+  invalid_credentials: 'نام کاربری یا رمز عبور اشتباه است.',
+  token_expired: 'نشست شما منقضی شده است. دوباره وارد شوید.',
+  unauthorized: 'برای ادامه دوباره وارد شوید.',
+  forbidden: 'اجازهٔ این کار را ندارید. ممکن است مسئول پرونده تغییر کرده باشد.',
+  not_found: 'موردی که دنبالش هستید پیدا نشد.',
+  conflict: 'وضعیت این مورد تغییر کرده است. آن را دوباره باز کنید.',
+  validation_error: 'اطلاعات واردشده درست نیست. آن را بررسی کنید.',
+  network: 'پاسخی از سرور نرسید. اتصال خود را بررسی و دوباره تلاش کنید.',
+}
+const unknownError = 'خطایی در سرور رخ داد. دوباره تلاش کنید.'
+
+export function errorText(error: unknown): string {
+  return error instanceof ApiError ? error.message : unknownError
+}
+
+async function toApiError(response: Response, token: string | null) {
+  const data = (await response.json().catch(() => null)) as {
+    code?: string
+  } | null
+  const code = data?.code ?? 'unknown'
+  // A wrong password is not an expired session, and a late answer to an old
+  // session must not end the current one.
+  if (
+    response.status === 401 &&
+    code !== 'invalid_credentials' &&
+    token !== null &&
+    token === getToken()
+  ) {
+    window.dispatchEvent(new Event(unauthorizedEvent))
+  }
+  return new ApiError(response.status, code, messages[code] ?? unknownError)
+}
+
+async function send(path: string, init: RequestInit, token: string | null) {
   const headers = new Headers(init.headers)
   headers.set('Content-Type', 'application/json')
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(`${base}/api${path}`, { ...init, headers })
-  if (response.status === 401) {
-    window.dispatchEvent(new Event('telltale:unauthorized'))
-    throw new Error('نشست شما منقضی شده است. دوباره وارد شوید.')
+  let response: Response
+  try {
+    response = await fetch(`${base}/api${path}`, { ...init, headers })
+  } catch (error) {
+    if (init.signal?.aborted) throw error
+    throw new ApiError(0, 'network', messages.network)
   }
-  if (!response.ok) {
-    const data = (await response
-      .json()
-      .catch(() => ({ message: 'خطای نامشخص' }))) as { message?: string }
-    throw new Error(data.message ?? 'درخواست انجام نشد')
-  }
+  if (!response.ok) throw await toApiError(response, token)
+  return response
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await send(path, init, getToken())
   return response.json() as Promise<T>
 }
+
 export function draftKey(
   userId: number,
   caseId: number,
   kind: 'reply' | 'note',
 ) {
   return `telltale.draft.${userId}.${caseId}.${kind}`
+}
+/** The description of a report that has not been submitted yet. */
+export function reportDraftKey(userId: number) {
+  return `telltale.draft.${userId}.new`
 }
 export async function consumeSSE(
   path: string,
@@ -32,18 +90,12 @@ export async function consumeSSE(
   onState: (state: string) => void,
   signal?: AbortSignal,
 ) {
-  const token = localStorage.getItem(tokenKey)
-  const response = await fetch(`${base}/api${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token ?? ''}`,
-    },
-    body: JSON.stringify(body),
-    signal,
-  })
-  if (!response.ok || !response.body)
-    throw new Error('ارتباط با دستیار برقرار نشد')
+  const response = await send(
+    path,
+    { method: 'POST', body: JSON.stringify(body), signal },
+    getToken(),
+  )
+  if (!response.body) throw new Error('ارتباط با دستیار برقرار نشد')
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
