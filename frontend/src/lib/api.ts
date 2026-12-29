@@ -83,6 +83,27 @@ export function draftKey(
 export function reportDraftKey(userId: number) {
   return `telltale.draft.${userId}.new`
 }
+/** Read server-sent events. One network chunk can hold part of an event or several. */
+export async function readEvents(
+  stream: ReadableStream<Uint8Array>,
+  onEvent: (event: string, data: unknown) => void,
+) {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const blocks = buffer.split('\n\n')
+    buffer = blocks.pop() ?? ''
+    for (const block of blocks) {
+      const event = block.match(/^event: (.+)$/m)?.[1] ?? 'message'
+      const data = block.match(/^data: (.+)$/m)?.[1]
+      if (data) onEvent(event, JSON.parse(data))
+    }
+  }
+}
 export async function consumeSSE(
   path: string,
   body: unknown,
@@ -96,23 +117,10 @@ export async function consumeSSE(
     getToken(),
   )
   if (!response.body) throw new Error('ارتباط با دستیار برقرار نشد')
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const blocks = buffer.split('\n\n')
-    buffer = blocks.pop() ?? ''
-    for (const block of blocks) {
-      const event = block.match(/^event: (.+)$/m)?.[1] ?? 'message'
-      const dataText = block.match(/^data: (.+)$/m)?.[1]
-      if (!dataText) continue
-      const data = JSON.parse(dataText) as { text?: string; message?: string }
-      if (event === 'token' && data.text) onToken(data.text)
-      else if (event === 'error') throw new Error(data.message ?? 'خطای دستیار')
-      else onState(event)
-    }
-  }
+  await readEvents(response.body, (event, payload) => {
+    const data = payload as { text?: string; message?: string }
+    if (event === 'token' && data.text) onToken(data.text)
+    else if (event === 'error') throw new Error(data.message ?? 'خطای دستیار')
+    else onState(event)
+  })
 }

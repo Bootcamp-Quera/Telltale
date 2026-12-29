@@ -5,6 +5,7 @@ import {
   consumeSSE,
   draftKey,
   errorText,
+  readEvents,
   reportDraftKey,
 } from '../../lib/api'
 import type { Case, Message, Trip, User } from '../../lib/types'
@@ -32,6 +33,16 @@ type Props = {
   caseId: number | null
   initialTripId: number | null
   onOpenCase: (caseId: number) => void
+}
+/** Use the server's messages, but keep a reply still streaming here: the server
+ * leaves unfinished replies out. */
+function mergeMessages(old: Message[], fresh: Message[]): Message[] {
+  const unfinished = old.filter(
+    (m) =>
+      (m.id < 0 || m.status === 'streaming') &&
+      !fresh.some((f) => f.id === m.id || f.reply_to_id === m.reply_to_id),
+  )
+  return [...fresh, ...unfinished]
 }
 export default function Passenger({
   user,
@@ -102,6 +113,14 @@ export default function Passenger({
     const controller = new AbortController()
     const sourceToken = localStorage.getItem('telltale.token')
     let stopped = false
+    const sync = async () => {
+      const detail = await api<Case>(`/cases/${active.id}`)
+      const fresh = await api<Message[]>(`/cases/${active.id}/messages`)
+      if (stopped) return
+      setActive((old) => (old && detail.version >= old.version ? detail : old))
+      setMessages((old) => mergeMessages(old, fresh))
+      await refresh()
+    }
     const connect = async () => {
       try {
         const base = import.meta.env.VITE_API_BASE_URL ?? ''
@@ -110,21 +129,12 @@ export default function Passenger({
           signal: controller.signal,
         })
         if (!r.body) return
-        const reader = r.body.getReader(),
-          decoder = new TextDecoder()
-        while (!stopped) {
-          const { value, done } = await reader.read()
-          if (done) break
-          const chunk = decoder.decode(value)
-          if (chunk.includes('"case_id":' + active.id)) {
-            const detail = await api<Case>(`/cases/${active.id}`)
-            setActive((old) =>
-              old && detail.version >= old.version ? detail : old,
-            )
-            setMessages(await api<Message[]>(`/cases/${active.id}/messages`))
-            await refresh()
-          }
-        }
+        await readEvents(r.body, (event, data) => {
+          const { case_id } = data as { case_id?: number }
+          // A failed refresh must not end the live connection.
+          if (event === 'case_update' && case_id === active.id)
+            void sync().catch(() => {})
+        })
       } catch {
         /* reconnect on next render */
       }
@@ -187,38 +197,41 @@ export default function Passenger({
     let partial = ''
     const controller = new AbortController()
     abortRef.current = controller
+    const showReply = (status: Message['status']) =>
+      setMessages((old) => {
+        const found = old.find((m) => m.reply_to_id === messageId)
+        if (found)
+          return old.map((m) =>
+            m.id === found.id ? { ...m, body: partial, status } : m,
+          )
+        return [
+          ...old,
+          {
+            id: -messageId,
+            sender_type: 'assistant',
+            client_message_id: null,
+            reply_to_id: messageId,
+            body: partial,
+            status,
+            created_at: new Date().toISOString(),
+          },
+        ]
+      })
     try {
       await consumeSSE(
         `/cases/${caseId}/assistant/${retry ? 'retry' : 'stream'}`,
         { reply_to_id: messageId },
         (text) => {
           partial += text
-          setMessages((old) => {
-            const found = old.find((m) => m.reply_to_id === messageId)
-            if (found)
-              return old.map((m) =>
-                m.id === found.id
-                  ? { ...m, body: partial, status: 'streaming' }
-                  : m,
-              )
-            return [
-              ...old,
-              {
-                id: -messageId,
-                sender_type: 'assistant',
-                client_message_id: null,
-                body: partial,
-                status: 'streaming',
-                created_at: new Date().toISOString(),
-              },
-            ]
-          })
+          showReply('streaming')
         },
         () => {},
         controller.signal,
       )
       setMessages(await api<Message[]>(`/cases/${caseId}/messages`))
     } catch (e) {
+      // Mark the reply incomplete, which also offers a retry.
+      showReply('interrupted')
       if (!controller.signal.aborted)
         setError(e instanceof Error ? e.message : 'پاسخ دریافت نشد')
     } finally {

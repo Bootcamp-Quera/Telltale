@@ -23,6 +23,14 @@ type HistoryEntry = {
 }
 export default function Panel({ user }: { user: User }) {
   const activeRef = useRef<Case | null>(null)
+  const loadRef = useRef(load)
+  const loadCount = useRef(0)
+  // The unsent reply and note, so a retry reuses the same ID.
+  const pendingRef = useRef<
+    Partial<
+      Record<'reply' | 'note', { caseId: number; text: string; id: string }>
+    >
+  >({})
   const [queue, setQueue] = useState<Queue>('waiting'),
     [cases, setCases] = useState<Case[]>([]),
     [active, setActive] = useState<Case | null>(null),
@@ -45,7 +53,12 @@ export default function Panel({ user }: { user: User }) {
   useEffect(() => {
     activeRef.current = active
   }, [active])
+  // The live-update listener starts once, so give it the current queue and filters.
+  useEffect(() => {
+    loadRef.current = load
+  })
   async function load() {
+    const current = ++loadCount.current
     setLoading(true)
     setError('')
     try {
@@ -56,6 +69,8 @@ export default function Panel({ user }: { user: User }) {
         api<Case[]>(`/cases/queues/${queue}?${params}`),
         api<Agent[]>('/auth/agents'),
       ])
+      // A newer load has started, maybe for another queue.
+      if (current !== loadCount.current) return
       setCases(rows)
       setAgents(ag)
       if (active) {
@@ -65,7 +80,7 @@ export default function Panel({ user }: { user: User }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'خطا در دریافت پرونده‌ها')
     } finally {
-      setLoading(false)
+      if (current === loadCount.current) setLoading(false)
     }
   }
   useEffect(() => {
@@ -88,7 +103,7 @@ export default function Panel({ user }: { user: User }) {
             const { value, done } = await reader.read()
             if (done) break
             if (decoder.decode(value).includes('case_update')) {
-              void load()
+              void loadRef.current()
               const current = activeRef.current
               if (current) void open(current)
             }
@@ -150,28 +165,35 @@ export default function Panel({ user }: { user: User }) {
     if (!active) return
     const value = kind === 'reply' ? reply : note
     if (!value.trim()) return
+    const last = pendingRef.current[kind]
+    const pending =
+      last?.caseId === active.id && last.text === value
+        ? last
+        : { caseId: active.id, text: value, id: crypto.randomUUID() }
+    pendingRef.current[kind] = pending
     try {
       if (kind === 'reply') {
         const m = await api<Message>(`/cases/${active.id}/agent-replies`, {
           method: 'POST',
           body: JSON.stringify({
             body: value,
-            client_message_id: crypto.randomUUID(),
+            client_message_id: pending.id,
           }),
         })
-        setMessages((old) => [...old, m])
+        setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
         setReply('')
       } else {
         const n = await api<Note>(`/cases/${active.id}/notes`, {
           method: 'POST',
           body: JSON.stringify({
             body: value,
-            client_note_id: crypto.randomUUID(),
+            client_note_id: pending.id,
           }),
         })
-        setNotes((old) => [...old, n])
+        setNotes((old) => [...old.filter((x) => x.id !== n.id), n])
         setNote('')
       }
+      delete pendingRef.current[kind]
       localStorage.removeItem(draftKey(user.id, active.id, kind))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'ارسال انجام نشد')
