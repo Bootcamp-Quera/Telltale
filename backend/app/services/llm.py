@@ -4,7 +4,7 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
-import time
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -88,16 +88,46 @@ _MOCK_SUMMARY = (
 )
 
 
-def _estimate_text_tokens(text: str) -> int:
-    """Return a deterministic, non-negative token estimate for plain text."""
-    return sum((len(word) + 3) // 4 for word in text.split())
+MESSAGE_OVERHEAD_TOKENS = 4
+REQUEST_OVERHEAD_TOKENS = 3
 
 
-def _estimate_messages_tokens(messages: Sequence[ChatMessage]) -> int:
-    """Return a deterministic, non-negative token estimate for chat input."""
+def _is_punctuation(ch: str) -> bool:
+    """Return True for Unicode punctuation characters (English, Persian, Arabic, etc.)."""
+    return unicodedata.category(ch).startswith("P")
+
+
+def count_text_tokens(text: str) -> int:
+    """Count tokens per AI-4: ceil(len(word) / 4) per word and 1 per punctuation mark."""
+    tokens = 0
+    word_len = 0
+    for ch in text:
+        if ch.isspace():
+            if word_len:
+                tokens += (word_len + 3) // 4
+                word_len = 0
+        elif _is_punctuation(ch):
+            if word_len:
+                tokens += (word_len + 3) // 4
+                word_len = 0
+            tokens += 1
+        else:
+            word_len += 1
+    if word_len:
+        tokens += (word_len + 3) // 4
+    return tokens
+
+
+def count_message_tokens(message: ChatMessage) -> int:
+    """Count tokens for a single chat message including the 4-token per-message overhead (AI-4)."""
+    return count_text_tokens(message.content) + MESSAGE_OVERHEAD_TOKENS
+
+
+def count_messages_tokens(messages: Sequence[ChatMessage]) -> int:
+    """Count tokens for chat messages including 4 per message and 3 per request (AI-4)."""
     if not messages:
         return 0
-    return sum(_estimate_text_tokens(message.content) + 4 for message in messages) + 3
+    return sum(count_message_tokens(message) for message in messages) + REQUEST_OVERHEAD_TOKENS
 
 
 async def _wait_with_cancel(delay: float, cancel: asyncio.Event | None) -> bool:
@@ -167,8 +197,8 @@ class MockProvider:
 
         yield StreamEnd(
             model=self._model,
-            input_tokens=_estimate_messages_tokens(messages),
-            output_tokens=_estimate_text_tokens("".join(_MOCK_CHUNKS)),
+            input_tokens=count_messages_tokens(messages),
+            output_tokens=count_text_tokens("".join(_MOCK_CHUNKS)),
         )
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
@@ -177,8 +207,8 @@ class MockProvider:
             raise LLMError("Mock model is unavailable")
         return TextResult(
             text=_MOCK_SUMMARY,
-            input_tokens=_estimate_messages_tokens(messages),
-            output_tokens=_estimate_text_tokens(_MOCK_SUMMARY),
+            input_tokens=count_messages_tokens(messages),
+            output_tokens=count_text_tokens(_MOCK_SUMMARY),
         )
 
 
@@ -200,26 +230,33 @@ class RemoteProvider:
             try:
                 from openai import AsyncOpenAI
                 client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
-                started = time.perf_counter()
                 stream = await client.chat.completions.create(
                     model=self._model,
                     messages=[{"role": m.role, "content": m.content} for m in messages],
                     stream=True,
                     stream_options={"include_usage": True},
                 )
-                input_tokens = output_tokens = 0
+                input_tokens: int | None = None
+                output_tokens: int | None = None
+                output_parts: list[str] = []
                 async for part in stream:
                     if cancel and cancel.is_set():
                         await stream.close()
                         return
                     if part.choices and part.choices[0].delta.content:
                         value = part.choices[0].delta.content
+                        output_parts.append(value)
                         yield TextChunk(value)
-                        output_tokens += _token_count(value)
                     if part.usage:
-                        input_tokens = part.usage.prompt_tokens
-                        output_tokens = part.usage.completion_tokens
-                yield StreamEnd(self._model, input_tokens, output_tokens)
+                        if part.usage.prompt_tokens is not None:
+                            input_tokens = part.usage.prompt_tokens
+                        if part.usage.completion_tokens is not None:
+                            output_tokens = part.usage.completion_tokens
+                yield StreamEnd(
+                    self._model,
+                    input_tokens if input_tokens is not None else count_messages_tokens(messages),
+                    output_tokens if output_tokens is not None else count_text_tokens("".join(output_parts)),
+                )
             except Exception as exc:
                 raise LLMError("The language model request failed") from exc
         return generate()
@@ -234,7 +271,17 @@ class RemoteProvider:
             )
             text = result.choices[0].message.content or ""
             usage = result.usage
-            return TextResult(text, usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0)
+            input_tokens = (
+                usage.prompt_tokens
+                if usage is not None and usage.prompt_tokens is not None
+                else count_messages_tokens(messages)
+            )
+            output_tokens = (
+                usage.completion_tokens
+                if usage is not None and usage.completion_tokens is not None
+                else count_text_tokens(text)
+            )
+            return TextResult(text, input_tokens, output_tokens)
         except Exception as exc:
             raise LLMError("The language model request failed") from exc
 
@@ -247,6 +294,6 @@ def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
     return RemoteProvider(resolved)
 
 
-
 def _token_count(value: str) -> int:
-    return max(1, (len(value) + 3) // 4)
+    """Compatibility helper for plain-text token counting (AI-4)."""
+    return count_text_tokens(value)
