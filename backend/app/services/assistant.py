@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,54 @@ from app.services.llm import (
 from app.services.events import sse
 
 logger = logging.getLogger(__name__)
+
+ASSISTANT_SYSTEM_PROMPT = (
+    "You are Telltale's lost-and-found assistant helping a passenger describe a lost item.\n"
+    "Rules:\n"
+    "1. Reply in polite, concise Persian.\n"
+    "2. Use only this case's chat messages. Never invent facts or mention driver reports, "
+    "internal notes, private marks, or other cases.\n"
+    "3. Review all prior passenger messages including the initial report and corrections; "
+    "never ask again about details already provided.\n"
+    "4. Ask only for missing identifying details such as color, brand or model, size or material, "
+    "distinctive marks or contents, or location in the car, in 1 or 2 short questions."
+)
+
+
+def build_assistant_prompt(
+    messages: Sequence[Message],
+    *,
+    case_id: int | None = None,
+) -> list[ChatMessage]:
+    """Build the AI-1 chat prompt strictly from complete passenger/assistant chat messages of one case."""
+    seen_case_ids: set[int] = set()
+    eligible: list[tuple[int, Message]] = []
+    for index, msg in enumerate(messages):
+        if msg.case_id is not None:
+            if case_id is not None and msg.case_id != case_id:
+                raise ValueError("Cannot mix messages from another case into the assistant prompt")
+            seen_case_ids.add(msg.case_id)
+        if len(seen_case_ids) > 1:
+            raise ValueError("Cannot mix messages from multiple cases into the assistant prompt")
+        if msg.status != MessageStatus.COMPLETE:
+            continue
+        if msg.sender_type not in (SenderType.PASSENGER, SenderType.ASSISTANT):
+            continue
+        if not msg.body or not msg.body.strip():
+            continue
+        eligible.append((index, msg))
+
+    eligible.sort(key=lambda pair: (pair[1].id is None, pair[1].id or 0, pair[0]))
+
+    prompt = [ChatMessage("system", ASSISTANT_SYSTEM_PROMPT)]
+    prompt.extend(
+        ChatMessage(
+            "user" if msg.sender_type == SenderType.PASSENGER else "assistant",
+            msg.body,
+        )
+        for _, msg in eligible
+    )
+    return prompt
 
 
 def _elapsed_ms(started_perf: float) -> int:
@@ -150,8 +199,7 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
             Message.sender_type.in_([SenderType.PASSENGER, SenderType.ASSISTANT])
         ).order_by(Message.id)))
         provider = get_llm_provider()
-        prompt = [ChatMessage("system", "You are Telltale's lost-and-found assistant. Ask only for missing details. Be concise and kind.")]
-        prompt.extend(ChatMessage("user" if m.sender_type == SenderType.PASSENGER else "assistant", m.body) for m in prior)
+        prompt = build_assistant_prompt(prior, case_id=case_id)
         row = existing or Message(case_id=case_id, sender_type=SenderType.ASSISTANT, reply_to_id=reply_to_id,
                                   body="", status=MessageStatus.STREAMING)
         row.body = ""
