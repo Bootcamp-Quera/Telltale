@@ -7,6 +7,7 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.models import Case, Trip, User, Message, HistoryEvent
 from app.models.enums import CaseStatus, EventType, ItemType, MessageStatus, SenderType, UserRole
 from app.schemas.case import CaseCreate
+from app.services.assistant import recover_stale_case_streams
 
 
 def _case_query():
@@ -98,6 +99,7 @@ async def request_agent(session: AsyncSession, user: User, case_id: int) -> Case
         case.status = CaseStatus.WAITING_AGENT
         session.add(HistoryEvent(case_id=case.id, actor_id=user.id, event_type=EventType.AGENT_REQUESTED))
         await session.commit()
+    await recover_stale_case_streams(session, case.id)
     return await get_passenger_case(session, user, case_id)
 
 
@@ -113,7 +115,7 @@ async def claim_case(session: AsyncSession, agent: User, case_id: int) -> Case:
     # Interrupt any active assistant response; only complete rows are visible as completed.
     from sqlalchemy import update
     await session.execute(update(Message).where(Message.case_id == case.id, Message.status == MessageStatus.STREAMING)
-                          .values(status=MessageStatus.INTERRUPTED))
+                          .values(status=MessageStatus.INTERRUPTED, body=""))
     await session.commit()
     return await get_agent_case(session, case_id)
 
