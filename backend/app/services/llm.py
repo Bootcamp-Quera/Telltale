@@ -131,6 +131,8 @@ _DETAIL_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
 }
 
+COLOR_DETAIL_PATTERN = _DETAIL_PATTERNS["color"]
+
 _DETAIL_QUESTIONS: dict[str, str] = {
     "color": "لطفاً بفرمایید رنگ وسیله چه بوده است؟ ",
     "brand_model": "لطفاً اگر برند یا مدل آن را به خاطر دارید بنویسید. ",

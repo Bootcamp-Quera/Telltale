@@ -191,7 +191,7 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 
 - `services/summaries.py` defines `SUMMARY_MAX_INPUT_TOKENS = 180`, `SUMMARY_SYSTEM_PROMPT`, and `build_summary_prompt(messages, *, case_id=None, max_tokens=SUMMARY_MAX_INPUT_TOKENS)` without FastAPI or database dependencies.
 - Enforces the `AI-7` and `AGENTS.md` Rule 4 single-case chat-text-only boundary: accepts only chronological `MessageStatus.COMPLETE` non-blank `PASSENGER`, `ASSISTANT`, and `AGENT` chat messages from one case, raises `ValueError` on mixed or foreign `case_id`s, and excludes system messages, incomplete/streaming rows, internal notes, driver reports, and private marks.
-- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns into a single condensed `user` message (saving per-message overhead), and uses balanced head-and-tail turn anchoring plus AI-4 span-safe trimming so both earliest item details and latest corrections are preserved in Persian and English chats.
+- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns into a single condensed `user` message (saving per-message overhead), and anchors earliest item details, middle correction/color turns (newest first), and latest turns with clause/span-safe trimming so both earliest details and corrections anywhere in long Persian or English chats are preserved.
 
 ## Task 4.6 summary service and endpoint notes
 

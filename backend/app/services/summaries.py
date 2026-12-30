@@ -18,6 +18,7 @@ from app.models.enums import LlmCallStatus, LlmPurpose, MessageStatus, SenderTyp
 from app.schemas.summary import SummaryApprove, SummaryRead
 from app.services.assistant import elapsed_ms, log_llm_call
 from app.services.llm import (
+    COLOR_DETAIL_PATTERN,
     ChatMessage,
     LLMError,
     LLMProvider,
@@ -79,6 +80,23 @@ _LABEL_LOOKUP: dict[str, str] = {
 }
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s*")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?؟。\n])\s+|،\s*")
+_EXPLICIT_CORRECTION_RE = re.compile(
+    r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+    r"correct(?:ion|ed)?|actually|sorry|mistake|wrong|meant|update[ds]?|instead|rather|"
+    r"اصلاح|تغییر|اشتباه|ببخشید|عذر|پوزش|راستی|منظورم|یادم\s+(?:اومد|آمد|افتاد)|"
+    r"عوض|برعکس|در\s*واقع|البته"
+    r")(?![a-zA-Z0-9])",
+    re.IGNORECASE,
+)
+_COLOR_MENTION_RE = re.compile(
+    r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:رنگ\S*|colou?r\S*)(?![a-zA-Z0-9])",
+    re.IGNORECASE,
+)
+_NEGATION_CUE_RE = re.compile(
+    r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:not|نه|نیست|نبود)(?![a-zA-Z0-9])",
+    re.IGNORECASE,
+)
 
 
 def _normalize_utc(dt: datetime) -> datetime:
@@ -181,8 +199,134 @@ def _trim_both_ends(text: str, limit: int, *, head_ratio: float = 0.5) -> str:
     return "\n".join(parts)
 
 
+def _correction_priority(text: str) -> int:
+    """Score how strongly a text expresses a correction or color update (0..3)."""
+    has_explicit = bool(_EXPLICIT_CORRECTION_RE.search(text))
+    has_color = bool(_COLOR_MENTION_RE.search(text) or COLOR_DETAIL_PATTERN.search(text))
+    has_negation = bool(_NEGATION_CUE_RE.search(text))
+    if has_color and (has_explicit or has_negation):
+        return 3
+    if has_explicit or has_color:
+        return 2
+    if has_negation:
+        return 1
+    return 0
+
+
+def _has_correction_or_color(text: str) -> bool:
+    """Return True when a turn mentions a color or an explicit correction/update cue."""
+    return _correction_priority(text) > 0
+
+
+def _extract_correction_clauses(text: str, limit: int) -> str:
+    """Keep the newest correction/color clauses from an oversized turn within limit tokens."""
+    if limit <= 0 or not text:
+        return ""
+    if count_text_tokens(text) <= limit:
+        return text
+
+    clauses = [part.strip() for part in _SENTENCE_SPLIT_RE.split(text) if part.strip()]
+    matching = [
+        (idx, clause, _correction_priority(clause))
+        for idx, clause in enumerate(clauses)
+        if _has_correction_or_color(clause)
+    ]
+    if not matching:
+        return _trim_both_ends(text, limit, head_ratio=0.5)
+
+    matching.sort(key=lambda item: (item[2], item[0]), reverse=True)
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for idx, clause, _ in matching:
+        cost = count_text_tokens(clause)
+        if not chosen and cost > limit:
+            return _take_tail_tokens(clause, limit)
+        if used + cost > limit:
+            continue
+        chosen.append((idx, clause))
+        used += cost
+
+    if not chosen:
+        return _trim_both_ends(text, limit, head_ratio=0.5)
+
+    chosen.sort(key=lambda item: item[0])
+    return " ".join(clause for _, clause in chosen)
+
+
+def _trim_single_turn_preserving_cues(text: str, limit: int) -> str:
+    """Keep head, any middle correction/color clause, and tail of a single long turn."""
+    if limit <= 0 or not text:
+        return ""
+    if count_text_tokens(text) <= limit:
+        return text
+    if limit < 3:
+        return _trim_both_ends(text, limit, head_ratio=0.5)
+
+    clauses = [part.strip() for part in _SENTENCE_SPLIT_RE.split(text) if part.strip()]
+    middle_matching = [
+        (idx, clause, _correction_priority(clause))
+        for idx, clause in enumerate(clauses[1:-1])
+        if _has_correction_or_color(clause)
+    ]
+    if not middle_matching:
+        return _trim_both_ends(text, limit, head_ratio=0.5)
+
+    _, mid_text, _ = max(middle_matching, key=lambda item: (item[2], item[0]))
+    mid_budget = min(count_text_tokens(mid_text), max(1, limit // 3))
+    mid_part = _take_tail_tokens(mid_text, mid_budget)
+    remaining = limit - count_text_tokens(mid_part)
+    if remaining <= 0:
+        return _take_tail_tokens(mid_text, limit)
+    if remaining == 1:
+        return "\n".join(part for part in (_take_head_tokens(text, 1), mid_part) if part)
+
+    head_budget = max(1, remaining // 2)
+    tail_budget = remaining - head_budget
+    parts = [
+        _take_head_tokens(text, head_budget),
+        mid_part,
+        _take_tail_tokens(text, tail_budget),
+    ]
+    return "\n".join(part for part in parts if part)
+
+
+def _allocate_anchor_budgets(
+    costs: Sequence[int],
+    anchors: Sequence[int],
+    text_budget: int,
+) -> dict[int, int]:
+    """Distribute text_budget across required anchor turns without dropping key anchors."""
+    if text_budget <= 0 or not anchors:
+        return {}
+
+    ordered = list(anchors)
+    if len(ordered) > text_budget:
+        # Keep the earliest turn and newest correction turn before the generic tail.
+        ordered = ordered[:text_budget]
+
+    budgets = {idx: 0 for idx in ordered}
+    remaining = text_budget
+    base = max(1, text_budget // len(ordered))
+    for idx in ordered:
+        grant = min(costs[idx], base, remaining)
+        budgets[idx] = grant
+        remaining -= grant
+
+    while remaining > 0:
+        progressed = False
+        for idx in ordered:
+            need = costs[idx] - budgets[idx]
+            if need > 0 and remaining > 0:
+                budgets[idx] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+    return budgets
+
+
 def _compact_turns_within_budget(turns: Sequence[str], text_budget: int) -> str:
-    """Select and trim turns so early details and latest corrections stay within text_budget."""
+    """Select and trim turns so early details, middle corrections, and latest turns fit text_budget."""
     if text_budget <= 0 or not turns:
         return ""
 
@@ -191,33 +335,65 @@ def _compact_turns_within_budget(turns: Sequence[str], text_budget: int) -> str:
         return "\n".join(turns)
 
     if len(turns) == 1:
-        return _trim_both_ends(turns[0], text_budget, head_ratio=0.5)
+        return _trim_single_turn_preserving_cues(turns[0], text_budget)
 
-    first_cost = costs[0]
-    last_cost = costs[-1]
-    if first_cost + last_cost > text_budget:
-        half = text_budget // 2
-        if first_cost <= half:
-            first_budget = first_cost
-            last_budget = text_budget - first_budget
-        elif last_cost <= text_budget - half:
-            last_budget = last_cost
-            first_budget = text_budget - last_budget
-        else:
-            first_budget = half
-            last_budget = text_budget - first_budget
+    last_idx = len(turns) - 1
+    scored_corrections = [
+        (idx, _correction_priority(turns[idx]))
+        for idx in range(1, last_idx)
+    ]
+    ranked_corrections = [
+        idx
+        for idx, score in sorted(
+            ((idx, score) for idx, score in scored_corrections if score > 0),
+            key=lambda item: (item[1], item[0]),
+            reverse=True,
+        )
+    ]
+    correction_set = set(ranked_corrections)
+    required: list[int] = [0]
+    if ranked_corrections:
+        required.append(ranked_corrections[0])
+    required.append(last_idx)
 
-        first_part = _trim_both_ends(turns[0], first_budget, head_ratio=0.7)
-        last_part = _trim_both_ends(turns[-1], last_budget, head_ratio=0.3)
-        return "\n".join(part for part in (first_part, last_part) if part)
+    required_cost = sum(costs[idx] for idx in required)
+    if required_cost > text_budget:
+        budgets = _allocate_anchor_budgets(costs, required, text_budget)
+        parts: list[str] = []
+        for idx in sorted(required):
+            budget = budgets.get(idx, 0)
+            if budget <= 0:
+                continue
+            if costs[idx] <= budget:
+                parts.append(turns[idx])
+            elif idx in correction_set:
+                parts.append(_extract_correction_clauses(turns[idx], budget))
+            elif idx == 0:
+                parts.append(_trim_both_ends(turns[idx], budget, head_ratio=0.7))
+            else:
+                parts.append(_trim_both_ends(turns[idx], budget, head_ratio=0.3))
+        return "\n".join(part for part in parts if part)
 
-    selected: set[int] = {0, len(turns) - 1}
-    head_tokens = first_cost
-    tail_tokens = last_cost
-    remaining = text_budget - first_cost - last_cost
+    selected: set[int] = set(required)
+    remaining = text_budget - required_cost
+
+    # Preserve any additional middle correction/color turns (highest priority / newest first).
+    for idx in ranked_corrections[1:]:
+        if costs[idx] <= remaining:
+            selected.add(idx)
+            remaining -= costs[idx]
+
+    head_tokens = costs[0]
+    tail_tokens = costs[last_idx]
     left = 1
-    right = len(turns) - 2
+    right = last_idx - 1
     while left <= right and remaining > 0:
+        if left in selected:
+            left += 1
+            continue
+        if right in selected:
+            right -= 1
+            continue
         if head_tokens <= tail_tokens:
             if costs[left] <= remaining:
                 selected.add(left)
