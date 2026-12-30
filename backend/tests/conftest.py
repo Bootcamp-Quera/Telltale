@@ -71,18 +71,23 @@ async def _recreate_database() -> None:
         await connection.close()
 
 
+def create_test_database() -> None:
+    """An empty test database with every migration applied."""
+    asyncio.run(_recreate_database())
+    command.upgrade(Config(BACKEND / "alembic.ini"), "head")
+
+
 @pytest.fixture(scope="session")
 def database() -> None:
     """An empty test database with every migration applied, once per run."""
     try:
-        asyncio.run(_recreate_database())
+        create_test_database()
     except OSError:
         pytest.fail(
             f"PostgreSQL is not running at {TEST_URL.host}:{TEST_URL.port or 5432}. "
             "Start it with: docker compose up -d",
             pytrace=False,
         )
-    command.upgrade(Config(BACKEND / "alembic.ini"), "head")
 
 
 @pytest.fixture

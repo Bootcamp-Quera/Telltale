@@ -17,6 +17,21 @@ from app.services.assistant import recover_orphaned_streams
 
 logger = logging.getLogger(__name__)
 
+
+def show_app_logs() -> None:
+    """Print the app's INFO logs, such as one line per model request (OBS-1).
+
+    Uvicorn sets up only its own logs, so without this they are dropped."""
+    app_logger = logging.getLogger("app")
+    app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
+        app_logger.addHandler(handler)
+
+
+show_app_logs()
+
 _HTTP_STATUS_CODES = {
     401: "unauthorized",
     403: "forbidden",

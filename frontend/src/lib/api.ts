@@ -32,6 +32,8 @@ const messages: Record<string, string> = {
   different_vehicles:
     'این گزارش‌ها برای دو خودروی متفاوت‌اند. اگر خودرو اشتباه ثبت شده، اول گزارش را اصلاح کنید.',
   validation_error: 'اطلاعات واردشده درست نیست. آن را بررسی کنید.',
+  assistant_failed:
+    'پاسخ دستیار کامل نشد. دوباره تلاش کنید یا کارشناس بخواهید.',
   network: 'پاسخی از سرور نرسید. اتصال خود را بررسی و دوباره تلاش کنید.',
 }
 const unknownError = 'خطایی در سرور رخ داد. دوباره تلاش کنید.'
@@ -134,9 +136,10 @@ export async function consumeSSE(
   )
   if (!response.body) throw new Error('ارتباط با دستیار برقرار نشد')
   await readEvents(response.body, (event, payload) => {
-    const data = payload as { text?: string; message?: string }
+    const data = payload as { text?: string }
     if (event === 'token' && data.text) onToken(data.text)
-    else if (event === 'error') throw new Error(data.message ?? 'خطای دستیار')
+    else if (event === 'error')
+      throw new ApiError(0, 'assistant_failed', messages.assistant_failed)
     else onState(event)
   })
 }

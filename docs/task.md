@@ -94,7 +94,7 @@ What is left, in order, is under [Remaining work](#remaining-work).
 | [x] | 6.1 | Pytest setup with a separate test database | LLM-3 | Nothing, can start now |
 | [x] | 6.2 | Six main tests, each written with its feature | T1–T6 | 6.1 Pytest setup<br>2.1–2.5 chat, handover and replies (Sarina)<br>3.4 reserve (Mohammad)<br>3.5 cancel (Mohammad) |
 | [x] | 6.3 | Two merge tests and two delivery-failure tests | T7–T10 | 6.1 Pytest setup<br>5.1 merge API (Fateme)<br>5.4 delivery safety (Fateme) |
-| [ ] | 6.4 | Four-chat script and two outage tests | T11, PERF-1, REL-1 | 1.3 seed data (Alireza)<br>2.5 agent replies and notes (Sarina)<br>4.2 token counter and log (Ali)<br>4.4 crash recovery (Ali) |
+| [x] | 6.4 | Four-chat script and two outage tests | T11, PERF-1, REL-1 | 1.3 seed data (Alireza)<br>2.5 agent replies and notes (Sarina)<br>4.2 token counter and log (Ali)<br>4.4 crash recovery (Ali) |
 | [x] | 6.5 | Manual browser test for late responses | T12 | 5.3 late responses (Fateme) |
 | [ ] | 6.6 | `README.md` with the delivery diagram, and `RESULTS.md` | Requirements, section 5 | 6.2–6.5 all tests |
 | [ ] | 6.7 | Build the ZIP and run it from an empty database | GEN-1 | All other tasks |
@@ -122,7 +122,7 @@ Checked against the code on 2026-12-30. Do the steps in this order. A step is fi
 | [x] | 6 | FE and BE: 3-second test delay; the previous agent still sees their draft, with Send disabled. Manual test T12 | 5.3, 6.5 | CON-1, CON-2, HAND-5 |
 | [x] | 7 | Tests T9, T10: failure during delivery, and a repeated delivery | 5.4, 6.3 | CON-3, CON-4 |
 | [x] | 8 | Tests T1–T6: the six main scenarios | 6.2 | Requirements, section 4 |
-| [ ] | 9 | Four-chat script with its results table, and the two outage tests | 6.4 | PERF-1, REL-1, OBS-1 |
+| [x] | 9 | Four-chat script with its results table, and the two outage tests | 6.4 | PERF-1, REL-1, OBS-1 |
 | [ ] | 10 | Try a real model, then return to mock mode | 7.1, 7.2 | LLM-1 |
 | [ ] | 11 | `README.md` (team, versions, delivery diagram, alternative design) and `RESULTS.md` | 6.6 | Requirements, section 5 |
 | [ ] | 12 | Build the ZIP and run it from an empty database, with a new lost bag taken to delivery | 6.7 | GEN-1 |
