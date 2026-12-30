@@ -1,6 +1,13 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { api, consumeSSE, draftKey } from '../../lib/api'
+import {
+  api,
+  consumeSSE,
+  draftKey,
+  errorText,
+  readEvents,
+  reportDraftKey,
+} from '../../lib/api'
 import type { Case, Message, Trip, User } from '../../lib/types'
 const types = [
   'headphones',
@@ -20,12 +27,36 @@ const labels: Record<string, string> = {
   clothing: 'لباس',
   other: 'سایر',
 }
-export default function Passenger({ user }: { user: User }) {
+type Props = {
+  user: User
+  /** The case in the URL, and the trip to preselect for a new report. */
+  caseId: number | null
+  initialTripId: number | null
+  onOpenCase: (caseId: number) => void
+}
+/** Use the server's messages, but keep a reply still streaming here: the server
+ * leaves unfinished replies out. */
+function mergeMessages(old: Message[], fresh: Message[]): Message[] {
+  const unfinished = old.filter(
+    (m) =>
+      (m.id < 0 || m.status === 'streaming') &&
+      !fresh.some((f) => f.id === m.id || f.reply_to_id === m.reply_to_id),
+  )
+  return [...fresh, ...unfinished]
+}
+export default function Passenger({
+  user,
+  caseId,
+  initialTripId,
+  onOpenCase,
+}: Props) {
   const [trips, setTrips] = useState<Trip[]>([]),
     [cases, setCases] = useState<Case[]>([]),
-    [tripId, setTripId] = useState(''),
+    [tripId, setTripId] = useState(initialTripId ? String(initialTripId) : ''),
     [itemType, setItemType] = useState('other'),
-    [description, setDescription] = useState('')
+    [description, setDescription] = useState(
+      () => localStorage.getItem(reportDraftKey(user.id)) ?? '',
+    )
   const [active, setActive] = useState<Case | null>(null),
     [messages, setMessages] = useState<Message[]>([]),
     [draft, setDraft] = useState(''),
@@ -62,32 +93,48 @@ export default function Passenger({ user }: { user: User }) {
       setError(String(e))
     }
   }
+  // Open the case in the URL, unless it was just opened here.
+  useEffect(() => {
+    if (caseId === null || caseId === active?.id) return
+    let stale = false
+    api<Case>(`/cases/${caseId}`)
+      .then((c) => {
+        if (!stale) void openCase(c)
+      })
+      .catch((e) => {
+        if (!stale) setError(errorText(e))
+      })
+    return () => {
+      stale = true
+    }
+  }, [caseId])
   useEffect(() => {
     if (!active) return
+    const controller = new AbortController()
     const sourceToken = localStorage.getItem('telltale.token')
     let stopped = false
+    const sync = async () => {
+      const detail = await api<Case>(`/cases/${active.id}`)
+      const fresh = await api<Message[]>(`/cases/${active.id}/messages`)
+      if (stopped) return
+      setActive((old) => (old && detail.version >= old.version ? detail : old))
+      setMessages((old) => mergeMessages(old, fresh))
+      await refresh()
+    }
     const connect = async () => {
       try {
         const base = import.meta.env.VITE_API_BASE_URL ?? ''
         const r = await fetch(`${base}/api/events`, {
           headers: { Authorization: `Bearer ${sourceToken ?? ''}` },
+          signal: controller.signal,
         })
         if (!r.body) return
-        const reader = r.body.getReader(),
-          decoder = new TextDecoder()
-        while (!stopped) {
-          const { value, done } = await reader.read()
-          if (done) break
-          const chunk = decoder.decode(value)
-          if (chunk.includes('"case_id":' + active.id)) {
-            const detail = await api<Case>(`/cases/${active.id}`)
-            setActive((old) =>
-              old && detail.version >= old.version ? detail : old,
-            )
-            setMessages(await api<Message[]>(`/cases/${active.id}/messages`))
-            await refresh()
-          }
-        }
+        await readEvents(r.body, (event, data) => {
+          const { case_id } = data as { case_id?: number }
+          // A failed refresh must not end the live connection.
+          if (event === 'case_update' && case_id === active.id)
+            void sync().catch(() => {})
+        })
       } catch {
         /* reconnect on next render */
       }
@@ -95,6 +142,8 @@ export default function Passenger({ user }: { user: User }) {
     void connect()
     return () => {
       stopped = true
+      // Browsers allow about six connections per server, so free this one.
+      controller.abort()
     }
   }, [active?.id])
   async function create(event: FormEvent) {
@@ -127,8 +176,10 @@ export default function Passenger({ user }: { user: User }) {
       })
       caseRequestRef.current = null
       setDescription('')
+      localStorage.removeItem(reportDraftKey(user.id))
       await refresh()
       await openCase(c)
+      onOpenCase(c.id)
       const first = c.messages?.[0]
       if (first) void runAssistant(c.id, first.id)
     } catch (e) {
@@ -146,38 +197,41 @@ export default function Passenger({ user }: { user: User }) {
     let partial = ''
     const controller = new AbortController()
     abortRef.current = controller
+    const showReply = (status: Message['status']) =>
+      setMessages((old) => {
+        const found = old.find((m) => m.reply_to_id === messageId)
+        if (found)
+          return old.map((m) =>
+            m.id === found.id ? { ...m, body: partial, status } : m,
+          )
+        return [
+          ...old,
+          {
+            id: -messageId,
+            sender_type: 'assistant',
+            client_message_id: null,
+            reply_to_id: messageId,
+            body: partial,
+            status,
+            created_at: new Date().toISOString(),
+          },
+        ]
+      })
     try {
       await consumeSSE(
         `/cases/${caseId}/assistant/${retry ? 'retry' : 'stream'}`,
         { reply_to_id: messageId },
         (text) => {
           partial += text
-          setMessages((old) => {
-            const found = old.find((m) => m.reply_to_id === messageId)
-            if (found)
-              return old.map((m) =>
-                m.id === found.id
-                  ? { ...m, body: partial, status: 'streaming' }
-                  : m,
-              )
-            return [
-              ...old,
-              {
-                id: -messageId,
-                sender_type: 'assistant',
-                client_message_id: null,
-                body: partial,
-                status: 'streaming',
-                created_at: new Date().toISOString(),
-              },
-            ]
-          })
+          showReply('streaming')
         },
         () => {},
         controller.signal,
       )
       setMessages(await api<Message[]>(`/cases/${caseId}/messages`))
     } catch (e) {
+      // Mark the reply incomplete, which also offers a retry.
+      showReply('interrupted')
       if (!controller.signal.aborted)
         setError(e instanceof Error ? e.message : 'پاسخ دریافت نشد')
     } finally {
@@ -278,7 +332,10 @@ export default function Passenger({ user }: { user: User }) {
               توضیحات کوتاه
               <textarea
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  setDescription(e.target.value)
+                  localStorage.setItem(reportDraftKey(user.id), e.target.value)
+                }}
                 required
                 rows={3}
                 placeholder='مثلاً یک کیف مشکی روی صندلی عقب…'
@@ -297,7 +354,10 @@ export default function Passenger({ user }: { user: User }) {
               <button
                 key={c.id}
                 className={`case-link ${active?.id === c.id ? 'selected' : ''}`}
-                onClick={() => void openCase(c)}
+                onClick={() => {
+                  if (c.id === caseId) void openCase(c)
+                  else onOpenCase(c.id)
+                }}
               >
                 <strong>{c.tracking_code}</strong>
                 <span>

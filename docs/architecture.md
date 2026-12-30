@@ -16,7 +16,9 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Case, message, assistant, trip and live-update services/routes                      | Implemented for Task 2                                                               |
 | `GET /api/trips` (passenger), `GET /api/vehicles` (agent)                           | Implemented                                                                          |
 | Seed data (`migrations/seed.py`)                                                    | Implemented                                                                          |
+| Login, session handling and trips page frontend                                     | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
+| Agent found items and reservations                                                  | Backend and item workspace implemented on `feat/found-items`; feature tests remain   |
 | Pytest with a separate database; login, trips, seed and provider/SSE tests          | Implemented                                                                          |
 
 ## Layers
@@ -51,6 +53,10 @@ Each layer calls only the one to its right.
 | List cars for the item form and filter                 | `trips` route and service, agents only, returning `VehicleRead`                |
 | List agents for a transfer                             | `auth` route and service, agents only, returning `UserSummary`                 |
 | Explain why a report matches an item                   | `services/items.py`, as `MatchReason` codes that the frontend shows in Persian |
+| Search found items and derive status                   | `GET /api/items` in `routes/items.py`; supports tracking code, vehicle, type and status filters |
+| Reserve or cancel a found item                         | `POST /api/reservations` and `POST /api/reservations/{id}/cancel`; the service locks the case before the item and writes history and passenger outcome in the same commit |
+| Deliver or close a case                                | Reservation delivery and case closure services write state, history, and any passenger outcome in one commit |
+| Agent found-item workflow UI                           | `features/items/Items.tsx`; the app shell switches between the support panel and item workspace |
 | Require the agent role                                 | `api/deps.py`                                                                  |
 | Allow only the assigned agent to reply                 | `services/messages.py`                                                         |
 | Save a delivery, its history and chat message together | `services/reservations.py`, in one commit                                      |
@@ -169,3 +175,10 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - Internal notes remain in `internal_notes`; passenger message APIs never query or serialize them.
 - `/api/events` polls PostgreSQL once per second and scopes updates to the authenticated user. This avoids adding a broker and works across backend workers.
 - The frontend uses a single typed API client, Persian RTL layouts, per-user/per-case local drafts, and `react-markdown` without raw HTML support.
+
+## Frontend session, pages and drafts
+
+- `features/auth/useSession.ts` owns the login state. Only a `401` for the current token ends the session. When the server can't be reached, the token is kept and the user can retry.
+- `lib/api.ts` turns error codes into Persian text. The backend's `message` is for developers and is not shown.
+- Passenger pages live in the URL hash (`app/route.ts`): `#/trips`, `#/reports`, `#/reports/<case ID>` and `#/reports/new/<trip ID>`. After an expired session, the same user returns to the same page; a different user starts at the trips page.
+- Drafts are in `localStorage`, keyed by user and case, or by user alone for a report that is not submitted yet. Logging out keeps them for that account.

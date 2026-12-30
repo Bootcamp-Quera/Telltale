@@ -38,9 +38,7 @@ Telltale helps passengers recover belongings forgotten during their rides throug
 
 ## Getting Started
 
-Only the backend runs so far, with login, the trip list and the car list. The frontend is a folder structure.
-
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a running PostgreSQL.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a running PostgreSQL, and [Node.js](https://nodejs.org/) with [pnpm](https://pnpm.io/installation) for the frontend.
 
 ### 1. Create the database
 
@@ -140,13 +138,25 @@ uv run alembic upgrade head
 uv run python -m migrations.seed
 ```
 
-### 7. Start the app
+### 7. Start the backend
 
 ```bash
 uv run uvicorn app.main:app --reload
 ```
 
 Open the API docs at http://localhost:8000/docs.
+
+### 8. Start the frontend
+
+In a second terminal, from the project root:
+
+```bash
+cd frontend
+pnpm install
+pnpm dev
+```
+
+Open http://localhost:5173. Leave `VITE_API_BASE_URL` empty: the dev server forwards `/api` to port 8000. Tabs of one browser share a login, so use a private window to be a passenger and an agent at the same time.
 
 ### Changing a model
 

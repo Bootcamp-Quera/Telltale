@@ -8,6 +8,28 @@ from app.models.enums import CaseStatus, LlmCallStatus, LlmPurpose, MessageStatu
 from app.services.llm import get_llm_provider, ChatMessage, TextChunk, StreamEnd
 from app.services.events import sse
 
+# The event loop keeps only weak references to tasks, so hold them until they finish.
+_cleanup_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _mark_interrupted(message_id: int) -> None:
+    async with SessionFactory() as session:
+        row = await session.get(Message, message_id, with_for_update=True)
+        if row and row.status == MessageStatus.STREAMING:
+            row.status = MessageStatus.INTERRUPTED
+            await session.commit()
+
+
+def _interrupt_in_background(message_id: int) -> None:
+    """Free the chat after a disconnect.
+
+    The request is already cancelled, so any await in it is cancelled too. A separate
+    task isn't.
+    """
+    task = asyncio.create_task(_mark_interrupted(message_id))
+    _cleanup_tasks.add(task)
+    task.add_done_callback(_cleanup_tasks.discard)
+
 
 async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: bool = False):
     cancel = asyncio.Event()
@@ -63,9 +85,13 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
         row.status = MessageStatus.STREAMING
         session.add(row)
         try:
-            await session.commit()
-            await session.refresh(row)
+            await session.flush()
             assistant_id = row.id
+            await session.commit()
+        except asyncio.CancelledError:
+            if assistant_id is not None:
+                _interrupt_in_background(assistant_id)
+            raise
         except Exception:
             await session.rollback()
             yield sse("error", {"message": "Assistant response could not be started"})
@@ -118,13 +144,9 @@ async def stream_assistant(user_id: int, case_id: int, reply_to_id: int, retry: 
             yield sse("done", {"message_id": assistant_id})
         else:
             yield sse("interrupted", {"message_id": assistant_id})
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, GeneratorExit):
         cancel.set()
-        async with SessionFactory() as session:
-            row = await session.get(Message, assistant_id) if assistant_id else None
-            if row and row.status == MessageStatus.STREAMING:
-                row.status = MessageStatus.INTERRUPTED
-                await session.commit()
+        _interrupt_in_background(assistant_id)
         raise
     except Exception:
         async with SessionFactory() as session:
