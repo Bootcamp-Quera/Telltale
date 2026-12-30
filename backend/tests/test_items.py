@@ -86,6 +86,19 @@ async def test_item_history_covers_every_case_that_reserved_it(client: AsyncClie
         ("item_reserved", "امیر", amir_case, "نشانه درست بود"),
         ("item_delivered", "امیر", amir_case, None),
     ]
+    sara_code = (await client.get(f"/api/cases/{sara_case}/agent", headers=sara)).json()[
+        "tracking_code"
+    ]
+    assert history[0]["case_tracking_code"] == sara_code
+
+
+async def test_browser_on_another_address_may_correct_a_report(client: AsyncClient):
+    """The browser asks first, and refuses to send a method that isn't allowed."""
+    response = await client.options(
+        "/api/items/reports/1",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "PUT"},
+    )
+    assert response.status_code == 200, response.text
 
 
 async def test_item_history_is_for_agents_only(client: AsyncClient, login: Login):

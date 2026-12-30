@@ -13,6 +13,7 @@ class HistoryEventRead(ResponseModel):
     actor: UserSummary
     target_user: UserSummary | None
     case_id: int | None
+    case_tracking_code: str | None
     item_id: int | None
     reservation_id: int | None
     # Which driver report was corrected or merged, such as F-71.

@@ -13,6 +13,9 @@ import type {
   User,
   Vehicle,
 } from '../../lib/types'
+import ItemHistory from './ItemHistory'
+import MergeBox from './MergeBox'
+import ReportDetails, { displayDate } from './ReportDetails'
 
 const itemLabels: Record<ItemType, string> = {
   headphones: 'هدفون',
@@ -67,10 +70,6 @@ const emptyFilters: Filters = {
   vehicle_id: '',
   item_type: '',
   status: '',
-}
-
-function displayDate(value: string) {
-  return new Date(value).toLocaleString('fa-IR')
 }
 
 function dateForInput(value: string) {
@@ -141,11 +140,17 @@ export default function Items({ user }: { user: User }) {
       const suffix = query ? `?${query}` : ''
       const rows = await api<FoundItem[]>(`/items${suffix}`)
       setItems(rows)
-      setSelectedItemId((current) =>
-        current !== null && rows.some((item) => item.id === current)
-          ? current
-          : (rows[0]?.id ?? null),
-      )
+      setSelectedItemId((current) => {
+        if (rows.some((item) => item.id === current)) return current
+        // After a merge, stay on the same report. It belongs to another item now.
+        const reportIds = items
+          .find((item) => item.id === current)
+          ?.reports.map((report) => report.id)
+        const moved = rows.find((item) =>
+          item.reports.some((report) => reportIds?.includes(report.id)),
+        )
+        return moved?.id ?? rows[0]?.id ?? null
+      })
       return rows
     } catch (loadError) {
       setError(errorText(loadError))
@@ -327,6 +332,14 @@ export default function Items({ user }: { user: User }) {
   async function refreshReservationData() {
     await Promise.all([loadItems(), loadOptions()])
     setMatchesRefresh((value) => value + 1)
+  }
+
+  async function showMergedItem(merged: FoundItem) {
+    reserveRequestId.current = null
+    setSelectedItemId(merged.id)
+    await refreshReservationData()
+    const codes = merged.reports.map((report) => report.tracking_code).join(' و ')
+    setSuccess(`${codes} حالا یک وسیله‌اند.`)
   }
 
   async function recoverActionError(actionError: unknown) {
@@ -638,14 +651,16 @@ export default function Items({ user }: { user: User }) {
                       اصلاح گزارش
                     </button>
                   </div>
-                  <p>{report.description}</p>
-                  <small>
-                    خودرو: {report.vehicle.model} · {report.vehicle.plate} · {report.vehicle.color}
-                  </small>
-                  <small>محل: {report.found_location} · زمان: {displayDate(report.found_at)}</small>
-                  <p>نشانهٔ خصوصی: {report.private_mark}</p>
+                  <ReportDetails report={report} />
                 </article>
               ))}
+
+              <MergeBox
+                key={`merge-${selectedItem.id}`}
+                item={selectedItem}
+                onMerged={(merged) => void showMergedItem(merged)}
+                onRefused={() => void refreshReservationData()}
+              />
 
               <h3>پرونده‌های مشابه</h3>
               {loadingMatches ? (
@@ -671,6 +686,12 @@ export default function Items({ user }: { user: User }) {
                   </article>
                 ))
               )}
+
+              <ItemHistory
+                key={`history-${selectedItem.id}`}
+                itemId={selectedItem.id}
+                refresh={matchesRefresh}
+              />
 
               <section className='notes-area'>
                 <h3>رزرو و تحویل</h3>

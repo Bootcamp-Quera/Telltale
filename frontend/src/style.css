@@ -393,7 +393,33 @@ textarea {
   font-size: 12px;
 }
 .note small {
+  display: block;
   color: #8a7a52;
+}
+.merge-search {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+}
+.merge-search label {
+  flex: 1;
+}
+.merge-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
+.merge-compare .note {
+  margin: 0;
+}
+.merge-confirm {
+  flex-direction: row;
+  align-items: flex-start;
+  margin: 10px 0;
+}
+.merge-confirm input {
+  width: auto;
 }
 .text-button {
   background: transparent;
