@@ -55,7 +55,8 @@ Each layer calls only the one to its right.
 | Explain why a report matches an item                   | `services/items.py`, as `MatchReason` codes that the frontend shows in Persian |
 | Search found items and derive status                   | `GET /api/items` in `routes/items.py`; supports tracking code, vehicle, type and status filters |
 | Correct a driver report | `PUT /api/items/reports/{id}`; the service locks the item, then saves the correction and a `report_updated` event in one commit. Saving without a change records nothing |
-| Show what happened to an item | `GET /api/items/{id}/history`, agents only: corrections, reservations, cancellations and deliveries across all cases, with the agent, time and reason |
+| Merge two codes for one item | `POST /api/items/{id}/merge`, agents only; `services/items.py` locks both items in ID order. See [Merging duplicate reports](#merging-duplicate-reports) |
+| Show what happened to an item | `GET /api/items/{id}/history`, agents only: corrections, merges, reservations, cancellations and deliveries across all cases, with the agent, time and reason |
 | Reserve or cancel a found item                         | `POST /api/reservations` and `POST /api/reservations/{id}/cancel`; the service locks the case before the item and writes history and passenger outcome in the same commit |
 | Deliver or close a case                                | Reservation delivery and case closure services write state, history, and any passenger outcome in one commit |
 | Agent found-item workflow UI                           | `features/items/Items.tsx`; the app shell switches between the support panel and item workspace |
@@ -147,6 +148,19 @@ erDiagram
 - **Each case has a `version`** that goes up on every ORM update. The frontend ignores a response older than what it shows (CON-1).
 - **Client IDs are unique**, so a repeated case, message, note, driver report or reservation can't be saved twice (MSG-1, ITEM-1).
 
+## Merging duplicate reports
+
+An agent confirms that two codes, such as F-71 and F-82, are one object (DUP-1). `merge_items` in `services/items.py` does this in one commit:
+
+1. Lock both items in ID order, so opposite merges at the same time can't block each other. If another merge finished meanwhile, look up the items again.
+2. If both IDs already lead to one item, return it. A repeated merge therefore records nothing.
+3. Refuse if the reports name different cars (`different_vehicles`, DUP-2) or if both items are reserved or delivered (`both_items_reserved`, DUP-4).
+4. Keep the item that has a reservation, or the lower ID. Move the other item's reports to it, set `merged_into_id`, and record `reports_merged` for each moved report.
+
+Reservations and earlier history events are not moved. The history endpoint reads the events of the kept item and of everything merged into it. `merged_into_id` always points directly at the kept item, never at another merged one.
+
+A page opened before the merge can still read the history and matches of the old ID. Reserving it is always refused with `item_merged`, even when the kept item is free, so the agent sees both reports first (DUP-3). There is no way to undo a merge.
+
 ## Errors
 
 Services raise `AppError` subclasses from `core/errors.py` and `main.py` converts all API errors to one JSON shape:
@@ -166,6 +180,9 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 | `not_found`           | `404`       | Missing resource or another user's case (`NotFoundError`)            |
 | `method_not_allowed`  | `405`       | Unsupported HTTP method on a route                                   |
 | `conflict`            | `409`       | Lost race, stale state, or duplicate conflict (`ConflictError`)      |
+| `item_merged`         | `409`       | Reserving an item that was merged into another one (DUP-3)           |
+| `both_items_reserved` | `409`       | Merging two items that are both reserved or delivered (DUP-4)        |
+| `different_vehicles`  | `409`       | Merging items whose reports name different cars (DUP-2)              |
 | `validation_error`    | `422`       | Invalid request payload or domain validation (`ValidationError`)     |
 | `http_error`          | other       | Fallback for other HTTP exceptions                                   |
 

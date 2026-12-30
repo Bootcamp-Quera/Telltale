@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from httpx2 import AsyncClient
+from httpx2 import AsyncClient, Response
 
 Headers = dict[str, str]
 
@@ -30,11 +30,11 @@ async def case_in_progress(client: AsyncClient, passenger: Headers, agent: Heade
     return case_id
 
 
-async def driver_report(client: AsyncClient, agent: Headers) -> tuple[dict, dict]:
-    """A new driver report, and the body that would save it again unchanged."""
+async def driver_report(client: AsyncClient, agent: Headers, *, car: int = 0) -> tuple[dict, dict]:
+    """A new driver report about one of the cars, and the body that would save it again unchanged."""
     vehicles = (await client.get("/api/vehicles", headers=agent)).json()
     body = {
-        "vehicle_id": vehicles[0]["id"],
+        "vehicle_id": vehicles[car]["id"],
         "item_type": "headphones",
         "description": "کیس مشکی",
         "found_location": "زیر صندلی جلو",
@@ -46,3 +46,18 @@ async def driver_report(client: AsyncClient, agent: Headers) -> tuple[dict, dict
     )
     assert created.status_code == 201, created.text
     return created.json(), body
+
+
+async def reserve(
+    client: AsyncClient, agent: Headers, item_id: int, case_id: int, reason: str = "رنگ یکسان"
+) -> Response:
+    return await client.post(
+        "/api/reservations",
+        headers=agent,
+        json={
+            "item_id": item_id,
+            "case_id": case_id,
+            "reason": reason,
+            "client_request_id": str(uuid4()),
+        },
+    )
