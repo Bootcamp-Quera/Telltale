@@ -170,6 +170,7 @@ async def correct_driver_report(
     report.private_mark = data.private_mark
 
     await session.commit()
+    await session.refresh(report, attribute_names=["tracking_code"])
 
     return report
 
