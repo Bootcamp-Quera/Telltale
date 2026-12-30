@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import Login from '../features/auth/Login'
 import { useSession } from '../features/auth/useSession'
 import Passenger from '../features/chat/Passenger'
+import Items from '../features/items/Items'
 import Panel from '../features/panel/Panel'
 import TripsPage from '../features/trips/TripsPage'
 import type { User } from '../lib/types'
@@ -16,7 +18,10 @@ import {
 const openTrips = () => navigate(tripsPath)
 const openCase = (caseId: number) => navigate(casePath(caseId))
 
+type AgentPage = 'panel' | 'items'
+
 export default function App() {
+  const [agentPage, setAgentPage] = useState<AgentPage>('panel')
   const session = useSession({ onAccountChange: openTrips })
   const { user } = session
 
@@ -40,7 +45,6 @@ export default function App() {
       </main>
     )
   if (!user) return <Login onLogin={session.login} notice={session.notice} />
-
   return (
     <div className='shell'>
       <header className='topbar'>
@@ -61,8 +65,36 @@ export default function App() {
           خروج
         </button>
       </header>
+      {user.role === 'agent' && (
+        <nav
+          className='tabs'
+          aria-label='بخش‌های کارشناس'
+          style={{ justifyContent: 'center', margin: '14px auto 0' }}
+        >
+          <button
+            className={agentPage === 'panel' ? 'tab active' : 'tab'}
+            type='button'
+            aria-current={agentPage === 'panel' ? 'page' : undefined}
+            onClick={() => setAgentPage('panel')}
+          >
+            پنل پشتیبانی
+          </button>
+          <button
+            className={agentPage === 'items' ? 'tab active' : 'tab'}
+            type='button'
+            aria-current={agentPage === 'items' ? 'page' : undefined}
+            onClick={() => setAgentPage('items')}
+          >
+            وسایل پیدا شده
+          </button>
+        </nav>
+      )}
       {user.role === 'agent' ? (
-        <Panel key={user.id} user={user} />
+        agentPage === 'panel' ? (
+          <Panel key={user.id} user={user} />
+        ) : (
+          <Items key={user.id} user={user} />
+        )
       ) : (
         <PassengerPages key={user.id} user={user} />
       )}

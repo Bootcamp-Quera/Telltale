@@ -11,6 +11,7 @@ uv venv --python 3.12
 uv pip install -r requirements.txt
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload
+uv run python -m pytest
 ```
 
 Use uv for everything: `uv run <command>`, never plain `pip` or `python`. To add a package, pin it in `requirements.txt` and install again.
@@ -45,6 +46,13 @@ When you fill in a placeholder, replace its "not implemented" note.
 - Every create request carries a client-generated UUID.
 - Request schemas extend `RequestModel`, response schemas extend `ResponseModel`.
 - Passenger and agent responses use separate schemas when they differ. Never remove private fields by hand.
+
+## Tests
+
+- Fixtures are in `tests/conftest.py`: `client` sends requests, `db` reads and prepares data, `seeded` adds the seed data, and `login("sara")` returns the headers of a seeded user.
+- Tables are emptied before every test that uses `db`, `client`, `seeded` or `login`.
+- Commit what a test prepares, because requests use their own sessions. To check a row the test already loaded, call `db.refresh(row)`.
+- For two requests at once, use `asyncio.gather`. `client` returns a streamed reply only when it has ended.
 
 ## Async and the model
 

@@ -11,7 +11,13 @@ export type Trip = {
   destination: string
   started_at: string
   ended_at: string
-  vehicle: { id: number; plate: string; model: string; color: string }
+  vehicle: Vehicle
+}
+export type Vehicle = {
+  id: number
+  plate: string
+  model: string
+  color: string
 }
 export type Message = {
   id: number
@@ -26,7 +32,7 @@ export type Case = {
   passenger?: { id: number; display_name: string }
   id: number
   tracking_code: string
-  item_type: string
+  item_type: ItemType
   status: 'assistant' | 'waiting_agent' | 'in_progress' | 'closed'
   assignee: { id: number; display_name: string } | null
   trip: Trip
@@ -34,6 +40,7 @@ export type Case = {
   updated_at: string
   version: number
   messages?: Message[]
+  reservation?: Reservation | null
 }
 export type Note = {
   id: number
@@ -65,4 +72,57 @@ export type SummaryApprovePayload = {
   item_details: string
   unclear_points: string
   suggested_question: string
+}
+
+export type ItemType =
+  | 'headphones'
+  | 'phone'
+  | 'bag'
+  | 'wallet'
+  | 'keys'
+  | 'clothing'
+  | 'other'
+
+export type ItemStatus = 'available' | 'reserved' | 'delivered'
+export type ReservationStatus = 'active' | 'cancelled' | 'delivered'
+export type MatchReason =
+  | 'same_vehicle'
+  | 'close_in_time'
+  | 'same_item_type'
+  | 'similar_description'
+
+export type DriverReport = {
+  id: number
+  tracking_code: string
+  item_id: number
+  vehicle: Vehicle
+  item_type: ItemType
+  description: string
+  found_location: string
+  found_at: string
+  private_mark: string
+  created_at: string
+}
+
+export type Reservation = {
+  id: number
+  item_id: number
+  case_id: number
+  case_tracking_code: string
+  item_tracking_codes: string[]
+  status: ReservationStatus
+  created_at: string
+}
+
+export type FoundItem = {
+  id: number
+  status: ItemStatus
+  reservation: Reservation | null
+  reports: DriverReport[]
+}
+
+export type ItemMatch = {
+  case: Case
+  description: string
+  reasons: MatchReason[]
 }

@@ -18,7 +18,8 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Seed data (`migrations/seed.py`)                                                    | Implemented                                                                          |
 | Login, session handling and trips page frontend                                     | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
-| Provider/SSE unit tests and development seed                                        | Implemented                                                                          |
+| Agent found items and reservations                                                  | Backend and item workspace implemented on `feat/found-items`; feature tests remain   |
+| Pytest with a separate database; login, trips, seed and provider/SSE tests          | Implemented                                                                          |
 
 ## Layers
 
@@ -52,6 +53,10 @@ Each layer calls only the one to its right.
 | List cars for the item form and filter                 | `trips` route and service, agents only, returning `VehicleRead`                |
 | List agents for a transfer                             | `auth` route and service, agents only, returning `UserSummary`                 |
 | Explain why a report matches an item                   | `services/items.py`, as `MatchReason` codes that the frontend shows in Persian |
+| Search found items and derive status                   | `GET /api/items` in `routes/items.py`; supports tracking code, vehicle, type and status filters |
+| Reserve or cancel a found item                         | `POST /api/reservations` and `POST /api/reservations/{id}/cancel`; the service locks the case before the item and writes history and passenger outcome in the same commit |
+| Deliver or close a case                                | Reservation delivery and case closure services write state, history, and any passenger outcome in one commit |
+| Agent found-item workflow UI                           | `features/items/Items.tsx`; the app shell switches between the support panel and item workspace |
 | Require the agent role                                 | `api/deps.py`                                                                  |
 | Allow only the assigned agent to reply                 | `services/messages.py`                                                         |
 | Save a delivery, its history and chat message together | `services/reservations.py`, in one commit                                      |
