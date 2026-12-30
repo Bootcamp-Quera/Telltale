@@ -4,15 +4,25 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
+import logging
 import re
 import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import SecretStr
 
 from app.core.config import Settings, get_settings
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+
+logger = logging.getLogger(__name__)
+
+# The longest silence, not the longest reply. It must stay below STALE_STREAM_TIMEOUT_SECONDS
+# in assistant.py, or a slow reply is taken for one that a crash left behind.
+MODEL_TIMEOUT_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -305,77 +315,104 @@ class MockProvider:
 
 
 class RemoteProvider:
-    """OpenAI-compatible provider (LLM-1). Next step: make HTTP calls to the remote API."""
+    """OpenAI-compatible provider, such as OpenRouter or Liara (LLM-1)."""
 
     def __init__(self, settings: Settings) -> None:
+        # Slow to load, so mock mode doesn't load it. main.py does it at startup.
+        from openai import AsyncOpenAI
+
+        self._client_class = AsyncOpenAI
         self._base_url: str = settings.llm_base_url
         self._api_key: SecretStr = settings.llm_api_key
         self._model: str = settings.llm_model
 
-    def stream_chat(
+    def _client(self) -> "AsyncOpenAI":
+        # No hidden retries: the passenger decides, and one message makes one request (MSG-1).
+        return self._client_class(
+            api_key=self._api_key.get_secret_value(),
+            base_url=self._base_url,
+            max_retries=0,
+            timeout=MODEL_TIMEOUT_SECONDS,
+        )
+
+    @staticmethod
+    def _failure(exc: Exception) -> LLMError:
+        """Log why, without the provider's text, which can repeat part of the key."""
+        reason = str(exc) if isinstance(exc, LLMError) else type(exc).__name__
+        logger.error(
+            "Model request failed: %s status=%s", reason, getattr(exc, "status_code", None)
+        )
+        return LLMError("The language model request failed")
+
+    @staticmethod
+    def _require_finished(finish_reason: str | None) -> None:
+        """Only "stop" means the model said everything (HAND-4)."""
+        if finish_reason != "stop":
+            raise LLMError(f"unfinished reply, finish_reason={finish_reason}")
+
+    async def stream_chat(
         self,
         messages: Sequence[ChatMessage],
         *,
         cancel: asyncio.Event | None = None,
     ) -> AsyncIterator[TextChunk | StreamEnd]:
-        async def generate() -> AsyncIterator[TextChunk | StreamEnd]:
-            try:
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
-                stream = await client.chat.completions.create(
+        input_tokens: int | None = None
+        output_tokens: int | None = None
+        finish_reason: str | None = None
+        output_parts: list[str] = []
+        try:
+            async with (
+                self._client() as client,
+                await client.chat.completions.create(
                     model=self._model,
                     messages=[{"role": m.role, "content": m.content} for m in messages],
                     stream=True,
                     stream_options={"include_usage": True},
-                )
-                input_tokens: int | None = None
-                output_tokens: int | None = None
-                output_parts: list[str] = []
+                ) as stream,
+            ):
                 async for part in stream:
                     if cancel and cancel.is_set():
-                        await stream.close()
                         return
-                    if part.choices and part.choices[0].delta.content:
-                        value = part.choices[0].delta.content
-                        output_parts.append(value)
-                        yield TextChunk(value)
+                    if part.choices:
+                        choice = part.choices[0]
+                        finish_reason = choice.finish_reason or finish_reason
+                        if choice.delta.content:
+                            output_parts.append(choice.delta.content)
+                            yield TextChunk(choice.delta.content)
                     if part.usage:
-                        if part.usage.prompt_tokens is not None:
-                            input_tokens = part.usage.prompt_tokens
-                        if part.usage.completion_tokens is not None:
-                            output_tokens = part.usage.completion_tokens
-                yield StreamEnd(
-                    self._model,
-                    input_tokens if input_tokens is not None else count_messages_tokens(messages),
-                    output_tokens if output_tokens is not None else count_text_tokens("".join(output_parts)),
-                )
-            except Exception as exc:
-                raise LLMError("The language model request failed") from exc
-        return generate()
+                        input_tokens = part.usage.prompt_tokens
+                        output_tokens = part.usage.completion_tokens
+            self._require_finished(finish_reason)
+            if not output_parts:
+                raise LLMError("empty reply")
+        except Exception as exc:
+            raise self._failure(exc) from exc
+        yield StreamEnd(
+            self._model,
+            input_tokens if input_tokens is not None else count_messages_tokens(messages),
+            output_tokens if output_tokens is not None else count_text_tokens("".join(output_parts)),
+        )
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
         try:
-            from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
-            result = await client.chat.completions.create(
-                model=self._model,
-                messages=[{"role": m.role, "content": m.content} for m in messages],
-            )
-            text = result.choices[0].message.content or ""
-            usage = result.usage
-            input_tokens = (
-                usage.prompt_tokens
-                if usage is not None and usage.prompt_tokens is not None
-                else count_messages_tokens(messages)
-            )
-            output_tokens = (
-                usage.completion_tokens
-                if usage is not None and usage.completion_tokens is not None
-                else count_text_tokens(text)
-            )
-            return TextResult(text, input_tokens, output_tokens)
+            async with self._client() as client:
+                result = await client.chat.completions.create(
+                    model=self._model,
+                    messages=[{"role": m.role, "content": m.content} for m in messages],
+                )
+            choice = result.choices[0]
+            self._require_finished(choice.finish_reason)
+            text = choice.message.content or ""
+            if not text.strip():
+                raise LLMError("empty reply")
         except Exception as exc:
-            raise LLMError("The language model request failed") from exc
+            raise self._failure(exc) from exc
+        usage = result.usage
+        return TextResult(
+            text,
+            usage.prompt_tokens if usage else count_messages_tokens(messages),
+            usage.completion_tokens if usage else count_text_tokens(text),
+        )
 
 
 def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
