@@ -10,6 +10,7 @@ from app.schemas.item import (
     DriverReportRead,
     DriverReportWrite,
     ItemMatchRead,
+    ItemMerge,
     ItemRead,
 )
 from app.services import items as items_service
@@ -66,6 +67,16 @@ async def find_item_matches(
     agent: CurrentAgent,
 ) -> list[ItemMatchRead]:
     return await items_service.find_item_matches(session, item_id)
+
+
+@router.post("/{item_id}/merge", response_model=ItemRead)
+async def merge_items(
+    item_id: int,
+    body: ItemMerge,
+    session: SessionDep,
+    agent: CurrentAgent,
+) -> ItemRead:
+    return await items_service.merge_items(session, agent, item_id, body.duplicate_item_id)
 
 
 @router.get("/{item_id}/history", response_model=list[HistoryEventRead])

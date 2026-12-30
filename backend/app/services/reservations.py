@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,9 @@ async def reserve_item(
     )
     if item is None:
         raise NotFoundError("Item not found")
+    if item.merged_into_id is not None:
+        # The agent chose this item on a page opened before the merge.
+        raise ConflictError("Item was merged into another item", code="item_merged")
 
     existing_item_reservation = await session.scalar(
         select(Reservation.id).where(
@@ -251,9 +254,15 @@ async def _reservation_read(session: AsyncSession, reservation: Reservation) -> 
     case_tracking_code = await session.scalar(
         select(Case.tracking_code).where(Case.id == reservation.case_id)
     )
+    # After a merge, a cancelled reservation can still point at the duplicate.
+    current_item_id = (
+        select(func.coalesce(Item.merged_into_id, Item.id))
+        .where(Item.id == reservation.item_id)
+        .scalar_subquery()
+    )
     report_codes = await session.scalars(
         select(DriverReport.tracking_code)
-        .where(DriverReport.item_id == reservation.item_id)
+        .where(DriverReport.item_id == current_item_id)
         .order_by(DriverReport.id)
     )
     return ReservationRead(

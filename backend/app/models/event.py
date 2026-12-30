@@ -38,7 +38,7 @@ class HistoryEvent(CreatedAtMixin, Base):
     case_id: Mapped[int | None] = mapped_column(ForeignKey("cases.id"), index=True)
     item_id: Mapped[int | None] = mapped_column(ForeignKey("items.id"), index=True)
     reservation_id: Mapped[int | None] = mapped_column(ForeignKey("reservations.id"))
-    # The corrected report. A merged item has several, so the item alone doesn't say which.
+    # The corrected report, or the one a merge moved here. A merged item has several, so the item alone doesn't say which.
     report_id: Mapped[int | None] = mapped_column(ForeignKey("driver_reports.id"))
     # The new assignee, for transfers.
     target_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

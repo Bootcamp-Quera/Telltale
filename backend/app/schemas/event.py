@@ -15,7 +15,7 @@ class HistoryEventRead(ResponseModel):
     case_id: int | None
     item_id: int | None
     reservation_id: int | None
-    # Which driver report was corrected, such as F-71.
+    # Which driver report was corrected or merged, such as F-71.
     report_tracking_code: str | None
     reason: str | None
     created_at: datetime

@@ -1,14 +1,14 @@
 
 """Record, search, correct, match and merge driver reports."""
 
-from sqlalchemy import and_, exists, select
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 import re
 from datetime import datetime, timedelta, timezone
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.models import Case, DriverReport, HistoryEvent, Item, Reservation, User, Vehicle, Trip
 from app.models.enums import EventType, ItemStatus, ItemType, ReservationStatus, MatchReason, SenderType
 from app.schemas.item import DriverReportCreate, DriverReportRead, DriverReportWrite, ItemRead, ItemMatchRead
@@ -150,20 +150,22 @@ async def correct_driver_report(
     """Correct a driver report and record who did it. Saving without a change does nothing."""
 
     # Corrections of one item take turns, so a repeated one finds nothing left to change.
-    await session.scalar(
-        select(Item)
-        .join(DriverReport, DriverReport.item_id == Item.id)
-        .where(DriverReport.id == report_id)
-        .with_for_update(of=Item)
-    )
-    report = await session.scalar(
-        select(DriverReport)
-        .options(joinedload(DriverReport.vehicle))
-        .where(DriverReport.id == report_id)
-    )
-
-    if report is None:
-        raise NotFoundError("Driver report not found")
+    while True:
+        item_id = await session.scalar(
+            select(DriverReport.item_id).where(DriverReport.id == report_id)
+        )
+        if item_id is None:
+            raise NotFoundError("Driver report not found")
+        await session.scalar(select(Item).where(Item.id == item_id).with_for_update())
+        report = await session.scalar(
+            select(DriverReport)
+            .options(joinedload(DriverReport.vehicle))
+            .where(DriverReport.id == report_id)
+        )
+        if report.item_id == item_id:
+            break
+        # A merge moved the report while this waited. Lock its new item instead.
+        await session.rollback()
 
     vehicle = await session.get(Vehicle, data.vehicle_id)
 
@@ -194,11 +196,114 @@ async def correct_driver_report(
 
     return report
 
-async def list_item_history(session: AsyncSession, item_id: int) -> list[HistoryEvent]:
-    """Everything that happened to an item, oldest first, across all cases."""
+async def merge_items(
+    session: AsyncSession,
+    agent: User,
+    item_id: int,
+    duplicate_item_id: int,
+) -> ItemRead:
+    """Join two items that an agent confirmed are one object. Repeating it does nothing.
 
-    if await session.get(Item, item_id) is None:
+    The item with a reservation is kept, so no reservation has to move.
+    """
+
+    if item_id == duplicate_item_id:
+        raise ValidationError("An item can't be merged with itself")
+
+    first, second = await _lock_current_items(session, item_id, duplicate_item_id)
+    if first.id != second.id:
+        reports = list(
+            await session.scalars(
+                select(DriverReport)
+                .where(DriverReport.item_id.in_([first.id, second.id]))
+                .order_by(DriverReport.id)
+            )
+        )
+        if len({report.vehicle_id for report in reports}) > 1:
+            raise ConflictError("The reports name different cars", code="different_vehicles")
+
+        claimed = set(
+            await session.scalars(
+                select(Reservation.item_id).where(
+                    Reservation.item_id.in_([first.id, second.id]),
+                    Reservation.status.in_(
+                        [ReservationStatus.ACTIVE, ReservationStatus.DELIVERED]
+                    ),
+                )
+            )
+        )
+        if len(claimed) > 1:
+            raise ConflictError(
+                "Both items are reserved. Cancel one reservation first",
+                code="both_items_reserved",
+            )
+
+        kept_id = claimed.pop() if claimed else min(first.id, second.id)
+        duplicate_id = second.id if kept_id == first.id else first.id
+        for report in reports:
+            if report.item_id == duplicate_id:
+                report.item_id = kept_id
+                session.add(
+                    HistoryEvent(
+                        event_type=EventType.REPORTS_MERGED,
+                        actor_id=agent.id,
+                        item_id=kept_id,
+                        report_id=report.id,
+                    )
+                )
+        # Items merged into the duplicate earlier follow it, so one step always reaches the end.
+        await session.execute(
+            update(Item)
+            .where(or_(Item.id == duplicate_id, Item.merged_into_id == duplicate_id))
+            .values(merged_into_id=kept_id)
+        )
+        await session.commit()
+    else:
+        kept_id = first.id
+
+    (item,) = await search_items(session, item_id=kept_id)
+    return item
+
+
+async def _lock_current_items(session: AsyncSession, *item_ids: int) -> list[Item]:
+    """Lock the items these IDs lead to now, following merges. Call it before other changes."""
+
+    while True:
+        current_ids = [await _current_item_id(session, item_id) for item_id in item_ids]
+        # Always in ID order, so two merges can't each hold what the other waits for.
+        locked = {
+            item.id: item
+            for item in await session.scalars(
+                select(Item)
+                .where(Item.id.in_(current_ids))
+                .order_by(Item.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        }
+        if all(item.merged_into_id is None for item in locked.values()):
+            return [locked[current_id] for current_id in current_ids]
+        # Another merge finished while this waited. Release the locks and look again.
+        await session.rollback()
+
+
+async def _current_item_id(session: AsyncSession, item_id: int) -> int:
+    """This item, or the one it was merged into, so pages opened before a merge still work."""
+
+    current_id = await session.scalar(
+        select(func.coalesce(Item.merged_into_id, Item.id)).where(Item.id == item_id)
+    )
+    if current_id is None:
         raise NotFoundError("Item not found")
+    return current_id
+
+
+async def list_item_history(session: AsyncSession, item_id: int) -> list[HistoryEvent]:
+    """Everything that happened to an item and its merged duplicates, oldest first."""
+
+    current_id = await _current_item_id(session, item_id)
+    # Events stay on the item they were recorded for, so history is never rewritten.
+    item_ids = select(Item.id).where(or_(Item.id == current_id, Item.merged_into_id == current_id))
 
     events = await session.scalars(
         select(HistoryEvent)
@@ -207,7 +312,7 @@ async def list_item_history(session: AsyncSession, item_id: int) -> list[History
             joinedload(HistoryEvent.target_user),
             joinedload(HistoryEvent.report),
         )
-        .where(HistoryEvent.item_id == item_id)
+        .where(HistoryEvent.item_id.in_(item_ids))
         .order_by(HistoryEvent.id)
     )
     return list(events)
@@ -219,6 +324,7 @@ async def search_items(
     vehicle_id: int | None = None,
     item_type: ItemType | None = None,
     status: ItemStatus | None = None,
+    item_id: int | None = None,
 ) -> list[ItemRead]:
     """Search found items using their reports and reservation status."""
 
@@ -240,7 +346,12 @@ async def search_items(
         .options(
             selectinload(Item.reports).joinedload(DriverReport.vehicle)
         )
+        # A merged item has no reports left. Its codes find the item it was merged into.
+        .where(Item.merged_into_id.is_(None))
     )
+
+    if item_id is not None:
+        query = query.where(Item.id == item_id)
 
     if tracking_code:
         query = query.where(
@@ -341,7 +452,7 @@ async def find_item_matches(
     item = await session.scalar(
         select(Item)
         .options(selectinload(Item.reports))
-        .where(Item.id == item_id)
+        .where(Item.id == await _current_item_id(session, item_id))
     )
 
     if item is None:

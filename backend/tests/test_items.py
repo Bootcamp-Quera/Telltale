@@ -1,7 +1,6 @@
 """Driver report corrections and the history of an item."""
 
 import asyncio
-from uuid import uuid4
 
 from httpx2 import AsyncClient
 from sqlalchemy import select
@@ -10,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import HistoryEvent
 from app.models.enums import EventType
 from tests.conftest import Login
-from tests.helpers import case_in_progress, driver_report
+from tests.helpers import case_in_progress, driver_report, reserve
 
 
 async def test_correction_is_recorded_with_agent_and_report(
@@ -68,26 +67,12 @@ async def test_item_history_covers_every_case_that_reserved_it(client: AsyncClie
     report, _ = await driver_report(client, sara)
     item_id = report["item_id"]
 
-    async def reserve(agent, case_id: int, reason: str) -> int:
-        response = await client.post(
-            "/api/reservations",
-            headers=agent,
-            json={
-                "item_id": item_id,
-                "case_id": case_id,
-                "reason": reason,
-                "client_request_id": str(uuid4()),
-            },
-        )
-        assert response.status_code == 201, response.text
-        return response.json()["id"]
-
-    reservation = await reserve(sara, sara_case, "رنگ یکسان")
+    reservation = (await reserve(client, sara, item_id, sara_case, "رنگ یکسان")).json()["id"]
     cancelled = await client.post(
         f"/api/reservations/{reservation}/cancel", headers=sara, json={"reason": "نشانه فرق دارد"}
     )
     assert cancelled.status_code == 200, cancelled.text
-    reservation = await reserve(amir, amir_case, "نشانه درست بود")
+    reservation = (await reserve(client, amir, item_id, amir_case, "نشانه درست بود")).json()["id"]
     delivered = await client.post(f"/api/reservations/{reservation}/deliver", headers=amir)
     assert delivered.status_code == 200, delivered.text
 
