@@ -32,8 +32,9 @@ logger = logging.getLogger(__name__)
 SUMMARY_MAX_INPUT_TOKENS = 180
 
 SUMMARY_SYSTEM_PROMPT = (
-    "Summarize this case chat in Persian: item details, unclear points, "
-    "and suggested next question. Keep early details and latest corrections."
+    "Summarize this lost-item chat for an agent in Persian. Use only its facts. "
+    "Keep early details and latest corrections. Reply with exactly three lines:\n"
+    "جزئیات وسیله: ...\nنکات نامشخص: ...\nسؤال پیشنهادی بعدی: ..."
 )
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -109,10 +110,22 @@ def _normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _to_chat_message(msg: Message) -> ChatMessage:
-    """Map a domain Message to an LLM ChatMessage role."""
-    role = "user" if msg.sender_type == SenderType.PASSENGER else "assistant"
-    return ChatMessage(role, msg.body)
+_SPEAKERS = {
+    SenderType.PASSENGER: "Passenger",
+    SenderType.ASSISTANT: "Assistant",
+    SenderType.AGENT: "Agent",
+}
+
+
+def _transcript(messages: Sequence[Message]) -> ChatMessage:
+    """The chat as one text to summarize.
+
+    Sent as separate turns, a chat that ends with a reply looks finished to a real model,
+    which then answers nothing."""
+    return ChatMessage(
+        "user",
+        "\n".join(f"{_SPEAKERS[msg.sender_type]}: {_normalize_text(msg.body)}" for msg in messages),
+    )
 
 
 def _tokenize_spans(text: str) -> list[tuple[int, int, int]]:
@@ -452,33 +465,15 @@ def build_summary_prompt(
         return [system_msg]
 
     # 1. Keep the full conversation when it fits inside the 180-token ceiling.
-    full_prompt = [system_msg, *(_to_chat_message(msg) for msg in ordered)]
-    if count_messages_tokens(full_prompt) <= max_tokens:
-        return full_prompt
-
-    # 2. Drop repetitive assistant follow-ups first while keeping passenger/agent turns.
+    # 2. Otherwise drop the assistant's follow-ups and keep passenger and agent turns.
     human_turns = [msg for msg in ordered if msg.sender_type != SenderType.ASSISTANT]
-    if human_turns and len(human_turns) < len(ordered):
-        human_prompt = [system_msg, *(_to_chat_message(msg) for msg in human_turns)]
-        if count_messages_tokens(human_prompt) <= max_tokens:
-            return human_prompt
+    for turns in (ordered, human_turns):
+        prompt = [system_msg, _transcript(turns)]
+        if turns and count_messages_tokens(prompt) <= max_tokens:
+            return prompt
 
-    # 3. Try keeping all passenger + agent turns in a single condensed user message.
-    fixed_tokens = count_messages_tokens([system_msg, ChatMessage("user", "")])
-    text_budget = max_tokens - fixed_tokens
-    if human_turns:
-        has_agent = any(msg.sender_type == SenderType.AGENT for msg in human_turns)
-        has_passenger = any(msg.sender_type == SenderType.PASSENGER for msg in human_turns)
-        if has_agent and has_passenger:
-            labeled_lines = [
-                f"{'Passenger' if msg.sender_type == SenderType.PASSENGER else 'Agent'}: {_normalize_text(msg.body)}"
-                for msg in human_turns
-            ]
-            labeled_text = "\n".join(labeled_lines)
-            if count_text_tokens(labeled_text) <= text_budget:
-                return [system_msg, ChatMessage("user", labeled_text)]
-
-    # 4. Prioritize passenger statements, preserving early details and latest corrections.
+    text_budget = max_tokens - count_messages_tokens([system_msg, ChatMessage("user", "")])
+    # 3. Prioritize passenger statements, preserving early details and latest corrections.
     passenger_turns = [_normalize_text(msg.body) for msg in ordered if msg.sender_type == SenderType.PASSENGER]
     if passenger_turns:
         priority_turns = passenger_turns

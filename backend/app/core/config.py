@@ -20,8 +20,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     llm_mode: Literal["mock", "remote"] = "mock"
     llm_api_key: SecretStr = SecretStr("")
-    llm_base_url: str = "https://openrouter.ai/api/v1"
-    llm_model: str = "openai/gpt-4o-mini"
+    llm_base_url: str = "https://api.avalai.ir/v1"
+    llm_model: str = "deepseek-v4.1-flash"
     llm_mock_fail_after_chunks: int | None = Field(default=None, ge=0)
 
     @field_validator("llm_mock_fail_after_chunks", mode="before")

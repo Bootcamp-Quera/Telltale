@@ -58,3 +58,30 @@ uv run python -m pytest tests/test_outages.py
 | Backend down | The backend process is killed after the second chunk, then started again | The same, and the unfinished text was never stored | Passed |
 
 The same two outages were also tried in the browser on 2026-12-30. The passenger saw their message, «پاسخ ناقص» on the reply, and the buttons «تلاش دوباره» and «درخواست کارشناس». After the backend came back, the page reconnected by itself, and a retry gave a complete reply.
+
+## Real model (LLM-1)
+
+Tried on 2026-12-30 with `deepseek-v4.1-flash` on AvalAI, using made-up text. The project then stayed in mock mode, which needs no key.
+
+**Steps:** put `LLM_API_KEY` in `.env`, leave `LLM_MODE=mock`, and run from `backend/`:
+
+```bash
+uv run python -m tests.real_model
+```
+
+**Expected:** a complete reply that doesn't ask about the colour the passenger already gave, and a summary with item details, unclear points and a suggested question.
+
+**Actual output:**
+
+| Request | First chunk (s) | Total (s) | Input tokens | Output tokens | Result |
+|---|---|---|---|---|---|
+| Chat reply | 1.74 | 1.85 | 192 | 160 | Passed |
+| Summary | | 1.47 | 170 | 314 | Passed |
+
+> **Passenger:** رنگش قهوه‌ای بود، ولی مدلش را یادم نیست.
+>
+> **Assistant:** لطفاً بفرمایید کیف پول چه نشانه یا محتوای مشخصی داشت، و حدوداً کجای ماشین جا ماند؟
+
+Tokens here are the provider's own count, which also includes the model's hidden reasoning.
+
+The first try failed: the summary came back empty, because the chat was sent as turns that ended with the assistant's reply. It is now sent as one text. The chat and the summary box were also tried in the browser with the real model.

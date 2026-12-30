@@ -15,14 +15,17 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 class LiveServer:
-    """Uses the test database and the mock model, on a free port."""
+    """Uses the test database, on a free port. The model is the mock unless `settings` says other."""
 
-    def __init__(self, log_file: Path) -> None:
+    def __init__(self, log_file: Path, settings: dict[str, str] | None = None) -> None:
+        if not (engine.url.database or "").endswith("_test"):
+            raise RuntimeError("Import tests.conftest before the app, or this uses your own data")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self._port = probe.getsockname()[1]
         self.url = f"http://127.0.0.1:{self._port}"
         self._log_file = log_file
+        self._settings = settings or {}
         self._process: subprocess.Popen | None = None
 
     @property
@@ -36,13 +39,14 @@ class LiveServer:
             "LLM_MODE": "mock",
             "LLM_MOCK_FAIL_AFTER_CHUNKS": "",
             "PYTHONUTF8": "1",
+            **self._settings,
         }
         command = [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(self._port)]
         with self._log_file.open("a", encoding="utf-8") as log:
             self._process = subprocess.Popen(
                 command, cwd=BACKEND, env=environment, stdout=log, stderr=subprocess.STDOUT
             )
-        async with AsyncClient(base_url=self.url) as client, asyncio.timeout(20):
+        async with AsyncClient(base_url=self.url) as client, asyncio.timeout(40):
             while True:
                 if self._process.poll() is not None:
                     raise RuntimeError(f"The server didn't start:\n{self.log}")

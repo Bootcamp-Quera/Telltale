@@ -101,12 +101,12 @@ What is left, in order, is under [Remaining work](#remaining-work).
 
 ## 7. Real model: not assigned
 
-The OpenRouter and Liara guide is optional, but connecting to an OpenAI-compatible API is required (`LLM-1`).
+The AvalAI guide is optional, but connecting to an OpenAI-compatible API is required (`LLM-1`).
 
 | Done | # | Task | Requirements | Depends on |
 |---|---|---|---|---|
-| [~] | 7.1 | BE: connect to an OpenAI-compatible API | LLM-1 | 4.1 mock model (Ali) |
-| [ ] | 7.2 | Test with OpenRouter or Liara, then return to mock mode | LLM-1 | 2.8 passenger chat (Sarina)<br>7.1 model API |
+| [x] | 7.1 | BE: connect to an OpenAI-compatible API | LLM-1 | 4.1 mock model (Ali) |
+| [x] | 7.2 | Test with a real provider (AvalAI), then return to mock mode | LLM-1 | 2.8 passenger chat (Sarina)<br>7.1 model API |
 
 ## Remaining work
 
@@ -123,7 +123,7 @@ Checked against the code on 2026-12-30. Do the steps in this order. A step is fi
 | [x] | 7 | Tests T9, T10: failure during delivery, and a repeated delivery | 5.4, 6.3 | CON-3, CON-4 |
 | [x] | 8 | Tests T1–T6: the six main scenarios | 6.2 | Requirements, section 4 |
 | [x] | 9 | Four-chat script with its results table, and the two outage tests | 6.4 | PERF-1, REL-1, OBS-1 |
-| [ ] | 10 | Try a real model, then return to mock mode | 7.1, 7.2 | LLM-1 |
+| [x] | 10 | Try a real model, then return to mock mode | 7.1, 7.2 | LLM-1 |
 | [ ] | 11 | `README.md` (team, versions, delivery diagram, alternative design) and `RESULTS.md` | 6.6 | Requirements, section 5 |
 | [ ] | 12 | Build the ZIP and run it from an empty database, with a new lost bag taken to delivery | 6.7 | GEN-1 |
 

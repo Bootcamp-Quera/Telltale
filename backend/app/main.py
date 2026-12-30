@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.session import engine
 from app.services.assistant import recover_orphaned_streams
+from app.services.llm import get_llm_provider
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    get_llm_provider()  # Loads the model library now, not during the first message.
     try:
         recovered = await recover_orphaned_streams()
         if recovered:

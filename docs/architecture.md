@@ -209,6 +209,14 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - `services/assistant.py` defines `ASSISTANT_SYSTEM_PROMPT` and `build_assistant_prompt(messages, case_id=...)` to enforce the `AI-1` missing-details-only behavior in concise Persian and the `AI-7` / `AGENTS.md` Rule 4 chat-text-only boundary: only `MessageStatus.COMPLETE` `PASSENGER` and `ASSISTANT` messages from that single case are included, ordered chronologically, while non-chat senders, incomplete messages, notes, driver reports, private marks, and cross-case data are excluded.
 - `services/llm.py` enhances `MockProvider.stream_chat` via `_build_mock_chunks` so offline mock replies inspect only passenger (`user`) turns and omit detail categories already stated (color, brand/model, distinctive marks/contents, vehicle location, size/material) while preserving `LLM-2` 4-chunk timing, failure injection, and cancellation semantics.
 
+## Real model connection
+
+- `RemoteProvider` in `services/llm.py` works with any OpenAI-compatible API (LLM-1). The project uses AvalAI. Only `finish_reason=stop` counts as a complete reply. A cut-off, empty or broken reply fails, so it is never stored as complete (HAND-4).
+- Requests are never repeated by the library, and 30 seconds of silence ends them.
+- A failure is logged as `Model request failed` with its type and HTTP status, without the provider's text, because that can repeat part of the key.
+- The model library is slow to load, so mock mode never loads it. In remote mode it loads at startup.
+- `tests/test_remote_model.py` checks this against a local server. To try the real model once, put `LLM_API_KEY` in `.env`, leave `LLM_MODE=mock`, and run `uv run python -m tests.real_model` from `backend/`.
+
 ## Task 4.4 crash recovery notes
 
 - `tests/live_server.py` runs the backend as a real process. `tests/test_outages.py` kills it in the middle of a reply, and `tests/four_chats.py` measures four replies at once. Results are in `RESULTS.md`.
@@ -220,7 +228,7 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 
 - `services/summaries.py` defines `SUMMARY_MAX_INPUT_TOKENS = 180`, `SUMMARY_SYSTEM_PROMPT`, and `build_summary_prompt(messages, *, case_id=None, max_tokens=SUMMARY_MAX_INPUT_TOKENS)` without FastAPI or database dependencies.
 - Enforces the `AI-7` and `AGENTS.md` Rule 4 single-case chat-text-only boundary: accepts only chronological `MessageStatus.COMPLETE` non-blank `PASSENGER`, `ASSISTANT`, and `AGENT` chat messages from one case, raises `ValueError` on mixed or foreign `case_id`s, and excludes system messages, incomplete/streaming rows, internal notes, driver reports, and private marks.
-- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns into a single condensed `user` message (saving per-message overhead), and anchors earliest item details, middle correction/color turns (newest first), and latest turns with clause/span-safe trimming so both earliest details and corrections anywhere in long Persian or English chats are preserved.
+- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: sends the chat as one labelled `user` text, because a real model answers nothing when the last turn is already a reply; keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns, and anchors earliest item details, middle correction/color turns (newest first), and latest turns with clause/span-safe trimming so both earliest details and corrections anywhere in long Persian or English chats are preserved.
 
 ## Task 4.6 summary service and endpoint notes
 
