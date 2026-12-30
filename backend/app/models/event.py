@@ -2,6 +2,7 @@ from sqlalchemy import CheckConstraint, ForeignKey, Index, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, CreatedAtMixin, enum_column
+from app.models.case import Case
 from app.models.enums import EventType
 from app.models.item import DriverReport
 from app.models.user import User
@@ -47,7 +48,12 @@ class HistoryEvent(CreatedAtMixin, Base):
     actor: Mapped[User] = relationship(lazy="raise", foreign_keys=[actor_id])
     target_user: Mapped[User | None] = relationship(lazy="raise", foreign_keys=[target_user_id])
     report: Mapped[DriverReport | None] = relationship(lazy="raise")
+    case: Mapped[Case | None] = relationship(lazy="raise")
 
     @property
     def report_tracking_code(self) -> str | None:
         return self.report.tracking_code if self.report else None
+
+    @property
+    def case_tracking_code(self) -> str | None:
+        return self.case.tracking_code if self.case else None

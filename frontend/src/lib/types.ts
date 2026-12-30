@@ -121,6 +121,27 @@ export type FoundItem = {
   reports: DriverReport[]
 }
 
+export type ItemEventType =
+  | 'item_reserved'
+  | 'reservation_cancelled'
+  | 'item_delivered'
+  | 'report_updated'
+  | 'reports_merged'
+
+export type ItemEvent = {
+  id: number
+  event_type: ItemEventType
+  actor: { id: number; display_name: string }
+  target_user: { id: number; display_name: string } | null
+  case_id: number | null
+  case_tracking_code: string | null
+  item_id: number | null
+  reservation_id: number | null
+  report_tracking_code: string | null
+  reason: string | null
+  created_at: string
+}
+
 export type ItemMatch = {
   case: Case
   description: string

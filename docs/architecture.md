@@ -161,6 +161,8 @@ Reservations and earlier history events are not moved. The history endpoint read
 
 A page opened before the merge can still read the history and matches of the old ID. Reserving it is always refused with `item_merged`, even when the kept item is free, so the agent sees both reports first (DUP-3). There is no way to undo a merge.
 
+On the items page, `features/items/MergeBox.tsx` finds the second item by code, shows both side by side, and sends the merge only after the agent confirms. When the server refuses, it shows the reason, reloads both items so the reservations behind the refusal are visible, and asks for a new confirmation. If the open item was merged by someone else, the page follows its report to the new item and keeps the typed reason. `ItemHistory.tsx` shows the history.
+
 ## Errors
 
 Services raise `AppError` subclasses from `core/errors.py` and `main.py` converts all API errors to one JSON shape:

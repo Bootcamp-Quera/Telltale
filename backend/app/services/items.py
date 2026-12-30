@@ -311,6 +311,7 @@ async def list_item_history(session: AsyncSession, item_id: int) -> list[History
             joinedload(HistoryEvent.actor),
             joinedload(HistoryEvent.target_user),
             joinedload(HistoryEvent.report),
+            joinedload(HistoryEvent.case),
         )
         .where(HistoryEvent.item_id.in_(item_ids))
         .order_by(HistoryEvent.id)
