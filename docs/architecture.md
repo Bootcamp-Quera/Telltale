@@ -107,7 +107,7 @@ There is no repository layer, because the SQLAlchemy session already does that j
 
 - `db/session.py` creates one engine for the app. `get_session()` gives each request its own session and always closes it.
 - Routes declare `session: SessionDep` and pass it to a service.
-- The service commits. If it doesn't, or if it fails, everything rolls back. A delivery, its history and its chat message therefore save together or not at all (CON-3).
+- The service commits. If it doesn't, or if it fails, everything rolls back. A delivery, its history and its chat message therefore save together or not at all (CON-3). `tests/test_delivery.py` proves it: PostgreSQL drops the connection at each write and at the commit, and the state is read through a new connection.
 - `main.py` closes the engine's connections on shutdown.
 - Alembic creates and changes the tables. The app never does.
 
