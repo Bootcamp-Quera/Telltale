@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.deps import CurrentAgent, SessionDep
 from app.models.enums import ItemStatus, ItemType
+from app.schemas.event import HistoryEventRead
 from app.schemas.item import (
     DriverReportCreate,
     DriverReportRead,
@@ -34,6 +35,7 @@ async def correct_driver_report(
 ) -> DriverReportRead:
     return await items_service.correct_driver_report(
         session,
+        agent,
         report_id,
         body,
     )
@@ -64,3 +66,12 @@ async def find_item_matches(
     agent: CurrentAgent,
 ) -> list[ItemMatchRead]:
     return await items_service.find_item_matches(session, item_id)
+
+
+@router.get("/{item_id}/history", response_model=list[HistoryEventRead])
+async def item_history(
+    item_id: int,
+    session: SessionDep,
+    agent: CurrentAgent,
+) -> list[HistoryEventRead]:
+    return await items_service.list_item_history(session, item_id)

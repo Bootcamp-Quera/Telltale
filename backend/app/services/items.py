@@ -9,8 +9,8 @@ from sqlalchemy.orm import joinedload, selectinload
 import re
 from datetime import datetime, timedelta, timezone
 from app.core.errors import NotFoundError
-from app.models import Case, DriverReport, Item, Reservation, User, Vehicle, Trip
-from app.models.enums import ItemStatus, ItemType, ReservationStatus, MatchReason, SenderType
+from app.models import Case, DriverReport, HistoryEvent, Item, Reservation, User, Vehicle, Trip
+from app.models.enums import EventType, ItemStatus, ItemType, ReservationStatus, MatchReason, SenderType
 from app.schemas.item import DriverReportCreate, DriverReportRead, DriverReportWrite, ItemRead, ItemMatchRead
 from app.schemas.reservation import ReservationRead
 
@@ -143,11 +143,19 @@ async def create_driver_report(
 
 async def correct_driver_report(
     session: AsyncSession,
+    agent: User,
     report_id: int,
     data: DriverReportWrite,
 ) -> DriverReport:
-    """Correct an existing driver report."""
+    """Correct a driver report and record who did it. Saving without a change does nothing."""
 
+    # Corrections of one item take turns, so a repeated one finds nothing left to change.
+    await session.scalar(
+        select(Item)
+        .join(DriverReport, DriverReport.item_id == Item.id)
+        .where(DriverReport.id == report_id)
+        .with_for_update(of=Item)
+    )
     report = await session.scalar(
         select(DriverReport)
         .options(joinedload(DriverReport.vehicle))
@@ -162,17 +170,48 @@ async def correct_driver_report(
     if vehicle is None:
         raise NotFoundError("Vehicle not found")
 
+    changes = data.model_dump()
+    if all(getattr(report, field) == value for field, value in changes.items()):
+        return report
+
     report.vehicle = vehicle
     report.item_type = data.item_type
     report.description = data.description
     report.found_location = data.found_location
     report.found_at = data.found_at
     report.private_mark = data.private_mark
+    session.add(
+        HistoryEvent(
+            event_type=EventType.REPORT_UPDATED,
+            actor_id=agent.id,
+            item_id=report.item_id,
+            report_id=report.id,
+        )
+    )
 
     await session.commit()
     await session.refresh(report, attribute_names=["tracking_code"])
 
     return report
+
+async def list_item_history(session: AsyncSession, item_id: int) -> list[HistoryEvent]:
+    """Everything that happened to an item, oldest first, across all cases."""
+
+    if await session.get(Item, item_id) is None:
+        raise NotFoundError("Item not found")
+
+    events = await session.scalars(
+        select(HistoryEvent)
+        .options(
+            joinedload(HistoryEvent.actor),
+            joinedload(HistoryEvent.target_user),
+            joinedload(HistoryEvent.report),
+        )
+        .where(HistoryEvent.item_id == item_id)
+        .order_by(HistoryEvent.id)
+    )
+    return list(events)
+
 
 async def search_items(
     session: AsyncSession,

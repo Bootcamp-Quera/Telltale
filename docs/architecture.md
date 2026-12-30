@@ -54,6 +54,8 @@ Each layer calls only the one to its right.
 | List agents for a transfer                             | `auth` route and service, agents only, returning `UserSummary`                 |
 | Explain why a report matches an item                   | `services/items.py`, as `MatchReason` codes that the frontend shows in Persian |
 | Search found items and derive status                   | `GET /api/items` in `routes/items.py`; supports tracking code, vehicle, type and status filters |
+| Correct a driver report | `PUT /api/items/reports/{id}`; the service locks the item, then saves the correction and a `report_updated` event in one commit. Saving without a change records nothing |
+| Show what happened to an item | `GET /api/items/{id}/history`, agents only: corrections, reservations, cancellations and deliveries across all cases, with the agent, time and reason |
 | Reserve or cancel a found item                         | `POST /api/reservations` and `POST /api/reservations/{id}/cancel`; the service locks the case before the item and writes history and passenger outcome in the same commit |
 | Deliver or close a case                                | Reservation delivery and case closure services write state, history, and any passenger outcome in one commit |
 | Agent found-item workflow UI                           | `features/items/Items.tsx`; the app shell switches between the support panel and item workspace |
@@ -135,6 +137,7 @@ erDiagram
   cases ||--o{ reservations : claims
   cases |o--o{ history_events : records
   items |o--o{ history_events : records
+  driver_reports |o--o{ history_events : corrected_in
 ```
 
 - **An item is not a driver report.** `items` is the physical object, and `driver_reports` is what a driver said on one call, with its own code. Reservations point at the item, so two codes for one item share one reservation (DUP-1).
