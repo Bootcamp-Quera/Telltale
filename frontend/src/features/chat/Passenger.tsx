@@ -171,6 +171,7 @@ export default function Passenger({
     retry = false,
   ) {
     setStreaming(true)
+    setError('')
     let partial = ''
     const controller = new AbortController()
     abortRef.current = controller
@@ -209,8 +210,7 @@ export default function Passenger({
     } catch (e) {
       // Mark the reply incomplete, which also offers a retry.
       showReply('interrupted')
-      if (!controller.signal.aborted)
-        setError(e instanceof Error ? e.message : 'پاسخ دریافت نشد')
+      if (!controller.signal.aborted) setError(errorText(e))
     } finally {
       abortRef.current = null
       setStreaming(false)

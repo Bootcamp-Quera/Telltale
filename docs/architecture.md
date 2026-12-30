@@ -19,7 +19,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Login, session handling and trips page frontend                                     | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
 | Agent found items and reservations                                                  | Backend and item workspace implemented on `feat/found-items`; feature tests remain   |
-| Pytest with a separate database; required tests T1 to T10                           | Implemented                                                                          |
+| Pytest with a separate database; required tests T1 to T12 and both outage tests     | Implemented                                                                          |
 
 ## Layers
 
@@ -202,7 +202,7 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 ## Task 4.2 observability and token counting notes
 
 - `services/llm.py` implements the `AI-4` token counting helpers (`count_text_tokens`, `count_message_tokens`, `count_messages_tokens`) used by `MockProvider`, `RemoteProvider` fallback estimation, and streaming failure/interruption accounting.
-- `services/assistant.py` records `first_chunk_ms`, `total_ms`, `input_tokens`, `output_tokens`, and `LlmCallStatus` (`complete`, `interrupted`, `failed`) in `llm_calls` via short `SessionFactory()` sessions after streaming ends, and emits structured `app.services.assistant` logs per chat call including per-case `request_count` without secrets or message text (`OBS-1`).
+- `services/assistant.py` records `first_chunk_ms`, `total_ms`, `input_tokens`, `output_tokens`, and `LlmCallStatus` (`complete`, `interrupted`, `failed`) in `llm_calls` via short `SessionFactory()` sessions after streaming ends, and emits structured `app.services.assistant` logs per chat call including per-case `request_count` without secrets or message text (`OBS-1`). `show_app_logs` in `main.py` prints them, because Uvicorn sets up only its own logs.
 
 ## Task 4.3 assistant prompt notes
 
@@ -211,6 +211,7 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 
 ## Task 4.4 crash recovery notes
 
+- `tests/live_server.py` runs the backend as a real process. `tests/test_outages.py` kills it in the middle of a reply, and `tests/four_chats.py` measures four replies at once. Results are in `RESULTS.md`.
 - `services/assistant.py` provides `recover_orphaned_streams` (called on startup from `lifespan` in `main.py`) to transition leftover `MessageStatus.STREAMING` assistant rows to `MessageStatus.INTERRUPTED` with an empty `body`, refresh `case.updated_at` (bumping `version` for `/api/events`), and record `LlmCallStatus.INTERRUPTED` rows while keeping passenger messages intact for `/assistant/retry` or `/request-agent` (`REL-1`, `HAND-4`).
 - `recover_stale_case_streams` performs multi-worker-safe defensive recovery under `Case` row locks (`with_for_update`) when reading message history (`services/messages.py`), requesting an agent (`services/cases.py`), or starting/retrying a stream (`services/assistant.py`), targeting only `STREAMING` rows older than `STALE_STREAM_TIMEOUT_SECONDS` while active streams periodically refresh their timestamp (`STREAM_HEARTBEAT_INTERVAL_SECONDS`).
 - `stream_assistant` shields `asyncio.CancelledError` and `GeneratorExit` DB cleanup with `anyio.CancelScope(shield=True)` in short `SessionFactory()` sessions, marks mid-stream provider errors (`LLMError`) as `MessageStatus.INTERRUPTED` with `LlmCallStatus.FAILED`, and locks `Case` on completion so `sse("done", ...)` is emitted only when persisted as `MessageStatus.COMPLETE` (otherwise `sse("interrupted", ...)`).
