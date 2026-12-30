@@ -1,14 +1,21 @@
 """Steps that several tests need before the part they check."""
 
+import asyncio
+from collections.abc import Awaitable
 from uuid import uuid4
 
 from httpx2 import AsyncClient, Response
+from sqlalchemy import Select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import engine
+from tests.conftest import Login
 
 Headers = dict[str, str]
 
 
-async def case_in_progress(client: AsyncClient, passenger: Headers, agent: Headers) -> int:
-    """A new case of this passenger, accepted by this agent."""
+async def new_case(client: AsyncClient, passenger: Headers) -> dict:
+    """A new case that the assistant is answering."""
     trips = (await client.get("/api/trips", headers=passenger)).json()
     created = await client.post(
         "/api/cases",
@@ -22,12 +29,36 @@ async def case_in_progress(client: AsyncClient, passenger: Headers, agent: Heade
         },
     )
     assert created.status_code == 201, created.text
-    case_id = created.json()["id"]
+    return created.json()
+
+
+async def waiting_case(client: AsyncClient, passenger: Headers) -> int:
+    """A new case waiting for an agent."""
+    case_id = (await new_case(client, passenger))["id"]
     requested = await client.post(f"/api/cases/{case_id}/request-agent", headers=passenger)
     assert requested.status_code == 200, requested.text
+    return case_id
+
+
+async def case_in_progress(client: AsyncClient, passenger: Headers, agent: Headers) -> int:
+    """A new case of this passenger, accepted by this agent."""
+    case_id = await waiting_case(client, passenger)
     claimed = await client.post(f"/api/cases/{case_id}/claim", headers=agent)
     assert claimed.status_code == 200, claimed.text
     return case_id
+
+
+async def two_cases(client: AsyncClient, login: Login) -> tuple[Headers, Headers, int, int]:
+    """Sara, Amir, and a case for each of them from different passengers."""
+    first, second, sara, amir = [
+        await login(name) for name in ("passenger1", "passenger2", "sara", "amir")
+    ]
+    return (
+        sara,
+        amir,
+        await case_in_progress(client, first, sara),
+        await case_in_progress(client, second, amir),
+    )
 
 
 async def driver_report(client: AsyncClient, agent: Headers, *, car: int = 0) -> tuple[dict, dict]:
@@ -61,3 +92,28 @@ async def reserve(
             "client_request_id": str(uuid4()),
         },
     )
+
+
+async def really_at_once(
+    db: AsyncSession, row: Select, *requests: Awaitable[Response]
+) -> list[Response]:
+    """Send requests that must overlap, whatever the speed of the computer.
+
+    The test locks the row they need, waits until PostgreSQL shows all of them waiting,
+    and only then lets them go."""
+    await db.execute(row.with_for_update())
+    tasks = [asyncio.ensure_future(request) for request in requests]
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                async with engine.connect() as connection:
+                    if await connection.scalar(waiting) == len(tasks):
+                        break
+                await asyncio.sleep(0.02)
+    finally:
+        await db.rollback()
+    return await asyncio.gather(*tasks)

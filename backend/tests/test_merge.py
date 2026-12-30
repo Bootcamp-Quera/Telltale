@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import DriverReport, HistoryEvent, Item, Reservation
 from app.models.enums import EventType, ReservationStatus
 from tests.conftest import Login
-from tests.helpers import Headers, case_in_progress, driver_report, reserve
+from tests.helpers import Headers, driver_report, reserve, two_cases
 
 
 async def merge(client: AsyncClient, agent: Headers, item_id: int, duplicate_id: int) -> Response:
@@ -33,18 +33,6 @@ def live_reservations():
         select(Reservation.item_id, Reservation.case_id)
         .where(Reservation.status == ReservationStatus.ACTIVE)
         .order_by(Reservation.item_id)
-    )
-
-
-async def two_cases(client: AsyncClient, login: Login) -> tuple[Headers, Headers, int, int]:
-    first, second, sara, amir = [
-        await login(name) for name in ("passenger1", "passenger2", "sara", "amir")
-    ]
-    return (
-        sara,
-        amir,
-        await case_in_progress(client, first, sara),
-        await case_in_progress(client, second, amir),
     )
 
 
