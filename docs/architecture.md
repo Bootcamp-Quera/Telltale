@@ -172,6 +172,7 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - Passenger message IDs and case request IDs are protected by database unique constraints already present in the schema. Assistant replies use a new partial unique index on `messages.reply_to_id`.
 - Assistant output is stored as `streaming` while generated and becomes `complete` only after a provider completion event. Disconnects and handover mark it `interrupted`.
 - Case claim and transfer lock the case row. Replies lock and re-check the current assignee before commit.
+- Passenger messages and internal notes also lock the case row, because each one raises `version`. Simultaneous writers take turns instead of failing, and a message that waited behind a close is rejected with `409`.
 - Internal notes remain in `internal_notes`; passenger message APIs never query or serialize them.
 - `/api/events` polls PostgreSQL once per second and scopes updates to the authenticated user. This avoids adding a broker and works across backend workers.
 - The frontend uses a single typed API client, Persian RTL layouts, per-user/per-case local drafts, and `react-markdown` without raw HTML support.
