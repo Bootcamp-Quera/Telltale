@@ -383,7 +383,7 @@ class RemoteProvider:
                         input_tokens = part.usage.prompt_tokens
                         output_tokens = part.usage.completion_tokens
             self._require_finished(finish_reason)
-            if not output_parts:
+            if not any(part.strip() for part in output_parts):
                 raise LLMError("empty reply")
         except Exception as exc:
             raise self._failure(exc) from exc
