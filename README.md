@@ -161,3 +161,13 @@ Read the generated file, then apply it:
 ```bash
 uv run alembic upgrade head
 ```
+
+### Running the tests
+
+With PostgreSQL running, from `backend/`:
+
+```bash
+uv run python -m pytest
+```
+
+No internet, API key or seed data is needed. The tests use their own database, named like yours with `_test` added (`telltale_test`). Every run deletes it and creates it again, so your data is never touched and there is nothing to reset. To use another server, set the `TEST_DATABASE_URL` environment variable; the database name must end in `_test`.

@@ -17,7 +17,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | `GET /api/trips` (passenger), `GET /api/vehicles` (agent)                           | Implemented                                                                          |
 | Seed data (`migrations/seed.py`)                                                    | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
-| Provider/SSE unit tests and development seed                                        | Implemented                                                                          |
+| Pytest with a separate database; login, trips, seed and provider/SSE tests          | Implemented                                                                          |
 
 ## Layers
 
