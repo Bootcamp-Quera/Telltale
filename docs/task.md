@@ -115,7 +115,7 @@ Checked against the code on 2026-12-30. Do the steps in this order. A step is fi
 | Done | Step | What to do | Tasks | Requirements |
 |---|---|---|---|---|
 | [x] | 1 | BE: simultaneous notes and messages on one case must all be saved | 2.2, 2.5 | PANEL-3, MSG-1 |
-| [ ] | 2 | BE: record report corrections, and return the history of an item | 3.1, 5.1 | RES-9, DUP-1 |
+| [x] | 2 | BE: record report corrections, and return the history of an item | 3.1, 5.1 | RES-9, DUP-1 |
 | [ ] | 3 | BE: merge two reports; refuse if both are reserved; reject a stale reserve. Tests T7, T8 | 5.1, 6.3 | DUP-1 to DUP-4 |
 | [ ] | 4 | FE: merge screen and item history, showing why a merge was refused | 5.2 | DUP-1, DUP-4 |
 | [ ] | 5 | FE: reconnect live updates in the passenger chat, and add them to the items page | 2.10, 3.8 | PANEL-5, RES-3 |

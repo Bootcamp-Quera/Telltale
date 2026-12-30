@@ -10,38 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Case, InternalNote, Message
 from app.models.enums import CaseStatus, SenderType
 from tests.conftest import Login
-
-Headers = dict[str, str]
-
-
-async def _case_in_progress(client: AsyncClient, passenger: Headers, agent: Headers) -> int:
-    """A new case of this passenger, accepted by this agent."""
-    trips = (await client.get("/api/trips", headers=passenger)).json()
-    created = await client.post(
-        "/api/cases",
-        headers=passenger,
-        json={
-            "trip_id": trips[0]["id"],
-            "item_type": "headphones",
-            "description": "کیس مشکی",
-            "client_request_id": str(uuid4()),
-            "client_message_id": str(uuid4()),
-        },
-    )
-    assert created.status_code == 201, created.text
-    case_id = created.json()["id"]
-    requested = await client.post(f"/api/cases/{case_id}/request-agent", headers=passenger)
-    assert requested.status_code == 200, requested.text
-    claimed = await client.post(f"/api/cases/{case_id}/claim", headers=agent)
-    assert claimed.status_code == 200, claimed.text
-    return case_id
+from tests.helpers import Headers, case_in_progress
 
 
 async def test_simultaneous_notes_and_messages_are_all_saved(
     client: AsyncClient, db: AsyncSession, login: Login
 ):
     passenger, sara, amir = [await login(name) for name in ("passenger1", "sara", "amir")]
-    case_id = await _case_in_progress(client, passenger, sara)
+    case_id = await case_in_progress(client, passenger, sara)
     version = await db.scalar(select(Case.version).where(Case.id == case_id))
     await db.commit()
 
@@ -81,7 +57,7 @@ async def test_the_same_note_sent_twice_at_once_is_saved_once(
     client: AsyncClient, db: AsyncSession, login: Login
 ):
     passenger, sara = [await login(name) for name in ("passenger1", "sara")]
-    case_id = await _case_in_progress(client, passenger, sara)
+    case_id = await case_in_progress(client, passenger, sara)
     body = {"body": "یادداشت", "client_note_id": str(uuid4())}
 
     first, second = await asyncio.gather(
@@ -97,7 +73,7 @@ async def test_message_waiting_behind_a_close_is_rejected(
     client: AsyncClient, db: AsyncSession, login: Login
 ):
     passenger, sara = [await login(name) for name in ("passenger1", "sara")]
-    case_id = await _case_in_progress(client, passenger, sara)
+    case_id = await case_in_progress(client, passenger, sara)
 
     # Hold the case as a close in progress would, and send a message meanwhile.
     case = await db.scalar(select(Case).where(Case.id == case_id).with_for_update())
