@@ -17,14 +17,7 @@ class RetryRequest(BaseModel):
 @router.get("/cases/{case_id}/messages", response_model=list[MessageRead])
 async def get_messages(case_id: int, user: CurrentUser, session: SessionDep):
     if user.role.value == "agent":
-        from sqlalchemy import select
-        from app.models import Message
-        from app.models.enums import MessageStatus
-        from app.services.cases import get_agent_case
-        await get_agent_case(session, case_id)
-        return list(await session.scalars(select(Message).where(
-            Message.case_id == case_id, Message.status != MessageStatus.STREAMING
-        ).order_by(Message.id)))
+        return await service.agent_history(session, case_id)
     return await service.history(session, user, case_id)
 
 @router.post("/cases/{case_id}/messages", response_model=MessageRead)

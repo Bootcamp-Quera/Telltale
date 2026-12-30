@@ -7,6 +7,8 @@ from sqlalchemy.orm import joinedload
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.models import Case, Trip, Message, InternalNote, User
 from app.models.enums import CaseStatus, MessageStatus, SenderType
+from app.services.assistant import recover_stale_case_streams
+from app.services.cases import get_agent_case
 
 
 async def _owned_case(session: AsyncSession, user: User, case_id: int) -> Case:
@@ -16,9 +18,25 @@ async def _owned_case(session: AsyncSession, user: User, case_id: int) -> Case:
     return case
 
 
+async def _visible_messages(session: AsyncSession, case_id: int) -> list[Message]:
+    await recover_stale_case_streams(session, case_id)
+    return list(
+        await session.scalars(
+            select(Message)
+            .where(Message.case_id == case_id, Message.status != MessageStatus.STREAMING)
+            .order_by(Message.id)
+        )
+    )
+
+
 async def history(session: AsyncSession, user: User, case_id: int) -> list[Message]:
     case = await _owned_case(session, user, case_id)
-    return list(await session.scalars(select(Message).where(Message.case_id == case.id, Message.status != MessageStatus.STREAMING).order_by(Message.id)))
+    return await _visible_messages(session, case.id)
+
+
+async def agent_history(session: AsyncSession, case_id: int) -> list[Message]:
+    await get_agent_case(session, case_id)
+    return await _visible_messages(session, case_id)
 
 
 async def save_passenger_message(session: AsyncSession, user: User, case_id: int, body: str, client_id: UUID) -> tuple[Message, bool]:

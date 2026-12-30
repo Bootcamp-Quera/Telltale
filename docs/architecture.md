@@ -10,7 +10,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Session per request (`SessionDep`), clean shutdown, Alembic with a first migration  | Implemented                                                                          |
 | Error types (`core/errors.py`) and API exception handlers (`main.py`)               | Implemented                                                                          |
 | CORS middleware in `main.py`, origins from `CORS_ORIGINS`                           | Implemented                                                                          |
-| `services/llm.py`                                                                   | Provider contract, deterministic offline mock, and OpenAI-compatible remote provider |
+| `services/llm.py`                                                                   | Provider contract, deterministic mock, remote provider, and AI-4 token counter       |
 | Password hashing and JWT (`core/security.py`), user and role checks (`api/deps.py`) | Implemented                                                                          |
 | `POST /api/auth/login`, `GET /api/auth/me`                                          | Implemented                                                                          |
 | Case, message, assistant, trip and live-update services/routes                      | Implemented for Task 2                                                               |
@@ -84,7 +84,7 @@ Telltale/
 │       ├── db/         base, session
 │       ├── models/     user, trip, case, item, event, llm, enums
 │       ├── schemas/    user, trip, case, message, item, reservation, event, summary
-│       ├── services/   auth, trips, cases, messages, items, reservations, assistant, llm
+│       ├── services/   auth, trips, cases, messages, items, reservations, assistant, summaries, llm
 │       └── api/
 │           ├── deps.py
 │           ├── router.py
@@ -175,6 +175,48 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
 - Internal notes remain in `internal_notes`; passenger message APIs never query or serialize them.
 - `/api/events` polls PostgreSQL once per second and scopes updates to the authenticated user. This avoids adding a broker and works across backend workers.
 - The frontend uses a single typed API client, Persian RTL layouts, per-user/per-case local drafts, and `react-markdown` without raw HTML support.
+
+## Task 4.2 observability and token counting notes
+
+- `services/llm.py` implements the `AI-4` token counting helpers (`count_text_tokens`, `count_message_tokens`, `count_messages_tokens`) used by `MockProvider`, `RemoteProvider` fallback estimation, and streaming failure/interruption accounting.
+- `services/assistant.py` records `first_chunk_ms`, `total_ms`, `input_tokens`, `output_tokens`, and `LlmCallStatus` (`complete`, `interrupted`, `failed`) in `llm_calls` via short `SessionFactory()` sessions after streaming ends, and emits structured `app.services.assistant` logs per chat call including per-case `request_count` without secrets or message text (`OBS-1`).
+
+## Task 4.3 assistant prompt notes
+
+- `services/assistant.py` defines `ASSISTANT_SYSTEM_PROMPT` and `build_assistant_prompt(messages, case_id=...)` to enforce the `AI-1` missing-details-only behavior in concise Persian and the `AI-7` / `AGENTS.md` Rule 4 chat-text-only boundary: only `MessageStatus.COMPLETE` `PASSENGER` and `ASSISTANT` messages from that single case are included, ordered chronologically, while non-chat senders, incomplete messages, notes, driver reports, private marks, and cross-case data are excluded.
+- `services/llm.py` enhances `MockProvider.stream_chat` via `_build_mock_chunks` so offline mock replies inspect only passenger (`user`) turns and omit detail categories already stated (color, brand/model, distinctive marks/contents, vehicle location, size/material) while preserving `LLM-2` 4-chunk timing, failure injection, and cancellation semantics.
+
+## Task 4.4 crash recovery notes
+
+- `services/assistant.py` provides `recover_orphaned_streams` (called on startup from `lifespan` in `main.py`) to transition leftover `MessageStatus.STREAMING` assistant rows to `MessageStatus.INTERRUPTED` with an empty `body`, refresh `case.updated_at` (bumping `version` for `/api/events`), and record `LlmCallStatus.INTERRUPTED` rows while keeping passenger messages intact for `/assistant/retry` or `/request-agent` (`REL-1`, `HAND-4`).
+- `recover_stale_case_streams` performs multi-worker-safe defensive recovery under `Case` row locks (`with_for_update`) when reading message history (`services/messages.py`), requesting an agent (`services/cases.py`), or starting/retrying a stream (`services/assistant.py`), targeting only `STREAMING` rows older than `STALE_STREAM_TIMEOUT_SECONDS` while active streams periodically refresh their timestamp (`STREAM_HEARTBEAT_INTERVAL_SECONDS`).
+- `stream_assistant` shields `asyncio.CancelledError` and `GeneratorExit` DB cleanup with `anyio.CancelScope(shield=True)` in short `SessionFactory()` sessions, marks mid-stream provider errors (`LLMError`) as `MessageStatus.INTERRUPTED` with `LlmCallStatus.FAILED`, and locks `Case` on completion so `sse("done", ...)` is emitted only when persisted as `MessageStatus.COMPLETE` (otherwise `sse("interrupted", ...)`).
+
+## Task 4.5 summary input notes
+
+- `services/summaries.py` defines `SUMMARY_MAX_INPUT_TOKENS = 180`, `SUMMARY_SYSTEM_PROMPT`, and `build_summary_prompt(messages, *, case_id=None, max_tokens=SUMMARY_MAX_INPUT_TOKENS)` without FastAPI or database dependencies.
+- Enforces the `AI-7` and `AGENTS.md` Rule 4 single-case chat-text-only boundary: accepts only chronological `MessageStatus.COMPLETE` non-blank `PASSENGER`, `ASSISTANT`, and `AGENT` chat messages from one case, raises `ValueError` on mixed or foreign `case_id`s, and excludes system messages, incomplete/streaming rows, internal notes, driver reports, and private marks.
+- Enforces the `AI-3` and `AI-4` hard `180`-token ceiling via `count_messages_tokens` and `count_text_tokens`: keeps short conversations intact, drops repetitive assistant follow-ups before compacting turns into a single condensed `user` message (saving per-message overhead), and anchors earliest item details, middle correction/color turns (newest first), and latest turns with clause/span-safe trimming so both earliest details and corrections anywhere in long Persian or English chats are preserved.
+
+## Task 4.6 summary service and endpoint notes
+
+- `api/routes/summaries.py` (mounted in `api/router.py`) exposes agent-only endpoints protected by `CurrentAgent` (`AI-7`, returning `403` for passengers and `401` when unauthenticated):
+  - `GET /api/cases/{case_id}/summary` returns `SummaryRead | None` (`200 null` when the case exists with no summary yet, `404` when the case does not exist).
+  - `POST /api/cases/{case_id}/summaries` creates and populates a new `CaseSummary` row (`201`) without injecting `SessionDep`, so no database connection is held open during the model call.
+  - `POST /api/cases/{case_id}/summaries/{summary_id}/approve` saves agent edits (`SummaryApprove`) and sets `SummaryStatus.APPROVED`.
+  - `POST /api/cases/{case_id}/summaries/{summary_id}/reject` sets `SummaryStatus.REJECTED`.
+- `services/summaries.py` runs `generate_summary` in three short phases: (1) a short `SessionFactory()` session validates the case, builds `build_summary_prompt` from complete chat messages only, records `last_message_id`, and commits a `SummaryStatus.PENDING` row; (2) `provider.complete(prompt)` runs outside any DB session while measuring latency; (3) a short `SessionFactory()` session locks `Case` then `CaseSummary` (`with_for_update()`) and writes `READY` (or `FAILED` on `LLMError`, `AI-8`) **only if** `summary.status == SummaryStatus.PENDING` so a late model reply never overwrites an already-approved or rejected summary (`AI-6`), while recording `LlmCall(purpose=LlmPurpose.SUMMARY)` and structured `app.services.summaries` logs (`OBS-1`).
+- `SummaryRead` exposes `latest_message_id` and `is_outdated` (`AI-5`), computed from the latest `MessageStatus.COMPLETE` `PASSENGER` or `AGENT` message (`latest_message_id > summary.last_message_id`); `approve_summary` and `reject_summary` lock `Case` and `CaseSummary`, return `404` for mismatched `case_id`, and raise `409 ConflictError` on invalid transitions (such as approving an outdated, rejected, or failed summary, or rejecting a failed or already-rejected summary).
+- On model outages (`LLMError` or empty model output, `AI-8`), `generate_summary` marks the `PENDING` row `SummaryStatus.FAILED`, logs `LlmCallStatus.FAILED`, and returns the failed `SummaryRead` cleanly without blocking case, message, or agent operations.
+
+## Task 4.7 panel summary box notes
+
+- `frontend/src/lib/types.ts` defines `SummaryStatus`, `Summary` (matching `SummaryRead` field-for-field), and `SummaryApprovePayload` (matching `SummaryApprove`), while keeping summary types and UI strictly out of `Passenger.tsx` (`AI-7`).
+- `frontend/src/features/panel/SummaryBox.tsx` and `frontend/src/features/panel/summaryLogic.ts` (integrated into `Panel.tsx` and styled with logical CSS properties in `frontend/src/style.css`) implement the support-panel summary workflow via `src/lib/api.ts`:
+  - Fetches `GET /api/cases/{case_id}/summary` on case open and live `case_update` SSE refreshes with case-ID and request-sequence guards so stale responses from previously selected cases never overwrite the active case, and resets cleanly when switching cases or queues.
+  - Supports one-click generation (`POST /api/cases/{case_id}/summaries`, `AI-2`), editable Persian `<label>` + `<textarea>` fields for `item_details`, `unclear_points`, and `suggested_question`, and `approve` / `reject` actions (`AI-6`) while protecting dirty agent edits and already approved summaries from live refreshes or late generation replies.
+  - Detects outdated summaries (`AI-5`) from both `summary.is_outdated` and newer `passenger` / `agent` messages (`m.id > summary.last_message_id`), warning the agent and disabling approval until regenerated.
+  - Renders distinct loading, empty, status badge, error, and non-blocking model-outage states (`PANEL-4`, `AI-8`) with retry controls inside the summary box so claim, transfer, passenger replies, and internal notes continue working normally.
 
 ## Frontend session, pages and drafts
 

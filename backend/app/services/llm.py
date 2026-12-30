@@ -4,7 +4,8 @@ Callers pass only chat text messages (no case metadata or private fields).
 """
 
 import asyncio
-import time
+import re
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -81,6 +82,96 @@ _MOCK_CHUNKS: tuple[str, ...] = (
     "یا حدودی می‌دانید کجای خودرو جا مانده است، بنویسید.",
 )
 
+_DETAIL_PATTERNS: dict[str, re.Pattern[str]] = {
+    "color": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"black|white|blue|red|green|yellow|brown|gray|grey|silver|gold|golden|"
+        r"pink|purple|orange|navy|beige|maroon|"
+        r"مشکی|سیاه|سفید|آبی|قرمز|سرخ|سبز|زرد|قهوه‌ای|قهوه\s+ای|خاکستری|طوسی|"
+        r"نقره‌ای|نقره\s+ای|طلایی|صورتی|بنفش|نارنجی|سرمه‌ای|سرمه\s+ای|کرم|بژ|زرشکی|یشمی|فیروزه‌ای|فیروزه\s+ای"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "brand_model": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"apple|iphone|ipad|macbook|airpods|samsung|galaxy|xiaomi|redmi|poco|"
+        r"huawei|honor|sony|lg|asus|lenovo|dell|hp|nokia|motorola|nike|adidas|"
+        r"puma|zara|anker|jbl|model\s+[a-z0-9-]+|brand\s+[a-z0-9-]+|"
+        r"اپل|آیفون|آیپد|مک‌بوک|مک\s+بوک|ایرپاد|سامسونگ|گلکسی|شیائومی|ردمی|پوکو|"
+        r"هواوی|آنر|سونی|ال‌جی|ایسوس|لنوو|دل|اچ‌پی|نوکیا|موتورولا|نایک|نایکی|"
+        r"آدیداس|پوما|زارا|ری‌بن|گوچی|انکر|بیسوس|جی‌بی‌ال|"
+        r"مدل\s+\S+|برند\s+\S+|مارک\s+\S+"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "marks_contents": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"stickers?|scratch(?:es|ed)?|crack(?:ed)?|broken|cover|strap|zipper|"
+        r"cards?|documents?|cash|money|keys?|keychain|logo|engraving|pattern|contents|"
+        r"برچسب|استیکر|خط‌وخش|خط\s+و\s+خش|خراش|ترک|شکست|قاب|کاور|جلد|گارد|"
+        r"بند|زیپ|قفل|کارت|مدارک|پاسپورت|گواهینامه|پول|نقد|کلید|جاکلیدی|آویز|لوگو|نوشته|طرح"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "location": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"seat|rear|backseat|back\s+seat|front|dashboard|trunk|boot|floor|"
+        r"console|door\s+pocket|"
+        r"صندلی|عقب|جلو|داشبورد|صندوق|کف\s+خودرو|کف\s+ماشین|کف\s+پا|"
+        r"زیر\s+صندلی|پشت\s+صندلی|سمت\s+در|کنار\s+در|جیب\s+در|بغل\s+در|کنسول|شاگرد|راننده"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+    "size_material": re.compile(
+        r"(?<![a-zA-Z0-9\u0600-\u06FF])(?:"
+        r"small|large|medium|tiny|big|leather|fabric|cloth|canvas|metal|plastic|glass|wood|silicone|denim|"
+        r"کوچک|کوچیک|بزرگ|متوسط|چرم|پارچه|برزنت|فلز|پلاستیک|شیشه|چوب|سیلیکون|کتان|جین|مخمل"
+        r")(?![a-zA-Z0-9])",
+        re.IGNORECASE,
+    ),
+}
+
+COLOR_DETAIL_PATTERN = _DETAIL_PATTERNS["color"]
+
+_DETAIL_QUESTIONS: dict[str, str] = {
+    "color": "لطفاً بفرمایید رنگ وسیله چه بوده است؟ ",
+    "brand_model": "لطفاً اگر برند یا مدل آن را به خاطر دارید بنویسید. ",
+    "marks_contents": "اگر علامت خاصی مثل برچسب، خط‌وخش یا محتویات داخل آن یادتان هست بفرمایید. ",
+    "location": "آیا حدودی می‌دانید وسیله کجای خودرو (مثل صندلی عقب، جلو یا صندوق) جا مانده است؟ ",
+    "size_material": "اندازه یا جنس وسیله (مثلاً چرم، پارچه یا فلز) را هم بفرمایید. ",
+}
+
+
+def _build_mock_chunks(messages: Sequence[ChatMessage]) -> tuple[str, ...]:
+    """Build 4 deterministic Persian follow-up chunks asking only for missing details (AI-1, LLM-2)."""
+    passenger_text = "\n".join(msg.content for msg in messages if msg.role == "user")
+    if not passenger_text.strip():
+        return _MOCK_CHUNKS
+
+    missing = [key for key, pattern in _DETAIL_PATTERNS.items() if not pattern.search(passenger_text)]
+    if len(missing) == len(_DETAIL_PATTERNS):
+        return _MOCK_CHUNKS
+    if not missing:
+        return (
+            "ممنون از توضیحات کامل شما! ",
+            "جزئیات اصلی وسیله ثبت شده است. ",
+            "اگر نکته‌ی تکمیلی دیگری به خاطرتان آمد بفرمایید، ",
+            "در غیر این صورت می‌توانید درخواست اتصال به پشتیبان را ثبت کنید.",
+        )
+    if len(missing) == 1:
+        return (
+            "ممنون از توضیحاتی که تا اینجا دادید. ",
+            "برای تکمیل بررسی، ",
+            _DETAIL_QUESTIONS[missing[0]],
+            "همین مورد برای پیگیری خیلی کمک‌کننده است.",
+        )
+    return (
+        "ممنون از اطلاعاتی که تا اینجا دادید. ",
+        _DETAIL_QUESTIONS[missing[0]],
+        _DETAIL_QUESTIONS[missing[1]],
+        "پاسخ به همین موارد برای تطبیق سریع‌تر خیلی کمک می‌کند.",
+    )
+
 _MOCK_SUMMARY = (
     "جزئیات وسیله: مسافر گزارش گم شدن یک وسیله در خودرو را ثبت کرده است.\n"
     "نکات نامشخص: رنگ دقیق، مدل و علامت مشخصه‌ی وسیله هنوز ثبت نشده است.\n"
@@ -88,16 +179,46 @@ _MOCK_SUMMARY = (
 )
 
 
-def _estimate_text_tokens(text: str) -> int:
-    """Return a deterministic, non-negative token estimate for plain text."""
-    return sum((len(word) + 3) // 4 for word in text.split())
+MESSAGE_OVERHEAD_TOKENS = 4
+REQUEST_OVERHEAD_TOKENS = 3
 
 
-def _estimate_messages_tokens(messages: Sequence[ChatMessage]) -> int:
-    """Return a deterministic, non-negative token estimate for chat input."""
+def _is_punctuation(ch: str) -> bool:
+    """Return True for Unicode punctuation characters (English, Persian, Arabic, etc.)."""
+    return unicodedata.category(ch).startswith("P")
+
+
+def count_text_tokens(text: str) -> int:
+    """Count tokens per AI-4: ceil(len(word) / 4) per word and 1 per punctuation mark."""
+    tokens = 0
+    word_len = 0
+    for ch in text:
+        if ch.isspace():
+            if word_len:
+                tokens += (word_len + 3) // 4
+                word_len = 0
+        elif _is_punctuation(ch):
+            if word_len:
+                tokens += (word_len + 3) // 4
+                word_len = 0
+            tokens += 1
+        else:
+            word_len += 1
+    if word_len:
+        tokens += (word_len + 3) // 4
+    return tokens
+
+
+def count_message_tokens(message: ChatMessage) -> int:
+    """Count tokens for a single chat message including the 4-token per-message overhead (AI-4)."""
+    return count_text_tokens(message.content) + MESSAGE_OVERHEAD_TOKENS
+
+
+def count_messages_tokens(messages: Sequence[ChatMessage]) -> int:
+    """Count tokens for chat messages including 4 per message and 3 per request (AI-4)."""
     if not messages:
         return 0
-    return sum(_estimate_text_tokens(message.content) + 4 for message in messages) + 3
+    return sum(count_message_tokens(message) for message in messages) + REQUEST_OVERHEAD_TOKENS
 
 
 async def _wait_with_cancel(delay: float, cancel: asyncio.Event | None) -> bool:
@@ -153,7 +274,8 @@ class MockProvider:
         if self._fail_after_chunks == 0:
             raise LLMError("Mock model is unavailable")
 
-        for index, chunk_text in enumerate(_MOCK_CHUNKS, start=1):
+        chunks = _build_mock_chunks(messages)
+        for index, chunk_text in enumerate(chunks, start=1):
             if await _wait_with_cancel(self._chunk_delay_seconds, cancel):
                 return
             yield TextChunk(text=chunk_text)
@@ -167,8 +289,8 @@ class MockProvider:
 
         yield StreamEnd(
             model=self._model,
-            input_tokens=_estimate_messages_tokens(messages),
-            output_tokens=_estimate_text_tokens("".join(_MOCK_CHUNKS)),
+            input_tokens=count_messages_tokens(messages),
+            output_tokens=count_text_tokens("".join(chunks)),
         )
 
     async def complete(self, messages: Sequence[ChatMessage]) -> TextResult:
@@ -177,8 +299,8 @@ class MockProvider:
             raise LLMError("Mock model is unavailable")
         return TextResult(
             text=_MOCK_SUMMARY,
-            input_tokens=_estimate_messages_tokens(messages),
-            output_tokens=_estimate_text_tokens(_MOCK_SUMMARY),
+            input_tokens=count_messages_tokens(messages),
+            output_tokens=count_text_tokens(_MOCK_SUMMARY),
         )
 
 
@@ -200,26 +322,33 @@ class RemoteProvider:
             try:
                 from openai import AsyncOpenAI
                 client = AsyncOpenAI(api_key=self._api_key.get_secret_value(), base_url=self._base_url)
-                started = time.perf_counter()
                 stream = await client.chat.completions.create(
                     model=self._model,
                     messages=[{"role": m.role, "content": m.content} for m in messages],
                     stream=True,
                     stream_options={"include_usage": True},
                 )
-                input_tokens = output_tokens = 0
+                input_tokens: int | None = None
+                output_tokens: int | None = None
+                output_parts: list[str] = []
                 async for part in stream:
                     if cancel and cancel.is_set():
                         await stream.close()
                         return
                     if part.choices and part.choices[0].delta.content:
                         value = part.choices[0].delta.content
+                        output_parts.append(value)
                         yield TextChunk(value)
-                        output_tokens += _token_count(value)
                     if part.usage:
-                        input_tokens = part.usage.prompt_tokens
-                        output_tokens = part.usage.completion_tokens
-                yield StreamEnd(self._model, input_tokens, output_tokens)
+                        if part.usage.prompt_tokens is not None:
+                            input_tokens = part.usage.prompt_tokens
+                        if part.usage.completion_tokens is not None:
+                            output_tokens = part.usage.completion_tokens
+                yield StreamEnd(
+                    self._model,
+                    input_tokens if input_tokens is not None else count_messages_tokens(messages),
+                    output_tokens if output_tokens is not None else count_text_tokens("".join(output_parts)),
+                )
             except Exception as exc:
                 raise LLMError("The language model request failed") from exc
         return generate()
@@ -234,7 +363,17 @@ class RemoteProvider:
             )
             text = result.choices[0].message.content or ""
             usage = result.usage
-            return TextResult(text, usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0)
+            input_tokens = (
+                usage.prompt_tokens
+                if usage is not None and usage.prompt_tokens is not None
+                else count_messages_tokens(messages)
+            )
+            output_tokens = (
+                usage.completion_tokens
+                if usage is not None and usage.completion_tokens is not None
+                else count_text_tokens(text)
+            )
+            return TextResult(text, input_tokens, output_tokens)
         except Exception as exc:
             raise LLMError("The language model request failed") from exc
 
@@ -247,6 +386,6 @@ def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
     return RemoteProvider(resolved)
 
 
-
 def _token_count(value: str) -> int:
-    return max(1, (len(value) + 3) // 4)
+    """Compatibility helper for plain-text token counting (AI-4)."""
+    return count_text_tokens(value)

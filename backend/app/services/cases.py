@@ -19,6 +19,7 @@ from app.models.enums import (
     UserRole,
 )
 from app.schemas.case import CaseClose, CaseCreate
+from app.services.assistant import recover_stale_case_streams
 
 
 def _case_query():
@@ -170,6 +171,7 @@ async def request_agent(session: AsyncSession, user: User, case_id: int) -> Case
             )
         )
         await session.commit()
+    await recover_stale_case_streams(session, case.id)
     return await get_passenger_case(session, user, case_id)
 
 
@@ -190,10 +192,11 @@ async def claim_case(session: AsyncSession, agent: User, case_id: int) -> Case:
             target_user_id=agent.id,
         )
     )
+    # Interrupt any active assistant response; only complete rows are visible as completed.
     await session.execute(
         update(Message)
         .where(Message.case_id == case.id, Message.status == MessageStatus.STREAMING)
-        .values(status=MessageStatus.INTERRUPTED)
+        .values(status=MessageStatus.INTERRUPTED, body="")
     )
     await session.commit()
     return await get_agent_case(session, case_id)
