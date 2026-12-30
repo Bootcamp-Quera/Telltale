@@ -251,6 +251,22 @@ Every open page shows changes within 2 seconds, without a refresh (PANEL-5, RES-
 - Refreshes never overlap. A live refresh keeps drafts, errors and the current list on screen.
 - On the items page, the open item stays open even when it no longer fits the filter. If the selected case is transferred or closed, the selection is cleared rather than moved to another case, so a typed reason can't be sent for the wrong one.
 
+## Late responses
+
+An answer that was read before a transfer can arrive after it and still name the previous agent (CON-1).
+
+- `Panel.tsx` keeps the newest version seen of each case. Every case from the server passes through `newest()`, so an older answer changes neither the list nor the open case. Messages and notes have no version, so only the latest request for them is used.
+- The reply box stays visible when the case belongs to someone else. The draft is kept, Send is disabled, and a notice names the current agent. The backend still rejects the previous agent with `403` (CON-2).
+- The test delay is not part of the app. `backend/tests/slow_app.py` wraps the real app and holds agents' case list and case detail for 3 seconds after the app has answered, so the answer is really old when it leaves.
+
+To repeat test T12:
+
+1. Stop the backend. From `backend/`, start it with `uvicorn tests.slow_app:app` instead of `uvicorn app.main:app`.
+2. Log in as Sara and Amir in two separate browsers. As Sara, open one of her cases and type a reply without sending it.
+3. Select the case again in the list, and transfer it to Amir within 3 seconds.
+4. Wait 5 seconds. Sara's page must keep showing Amir, with her draft visible and Send disabled. Amir can reply.
+5. Start the backend normally again.
+
 ## Frontend session, pages and drafts
 
 - `features/auth/useSession.ts` owns the login state. Only a `401` for the current token ends the session. When the server can't be reached, the token is kept and the user can retry.
