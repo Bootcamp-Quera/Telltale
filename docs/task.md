@@ -22,10 +22,10 @@ BE is backend, FE is frontend. Tick a task when its code, tests and docs are fin
 
 | Done | # | Task | Requirements | Depends on |
 |---|---|---|---|---|
-| [ ] | 1.1 | BE: password hashing and JWT | AUTH-1, AUTH-2 | Nothing, can start now |
-| [ ] | 1.2 | BE: login, current user and role checks | AUTH-1, AUTH-2, AUTH-3 | 1.1 password and JWT |
-| [ ] | 1.3 | BE: one-command seed data | AUTH-5 | 1.1 password and JWT |
-| [ ] | 1.4 | BE: the passenger's own trips; car list for agents | AUTH-3, ITEM-1 | 1.2 login and roles |
+| [x] | 1.1 | BE: password hashing and JWT | AUTH-1, AUTH-2 | Nothing, can start now |
+| [x] | 1.2 | BE: login, current user and role checks | AUTH-1, AUTH-2, AUTH-3 | 1.1 password and JWT |
+| [x] | 1.3 | BE: one-command seed data | AUTH-5 | 1.1 password and JWT |
+| [x] | 1.4 | BE: the passenger's own trips; car list for agents | AUTH-3, ITEM-1 | 1.2 login and roles |
 | [ ] | 1.5 | FE: project setup (Vite, Tailwind, right-to-left, API client) | – | Nothing, can start now |
 | [ ] | 1.6 | FE: login, logout, token expiry and saved drafts | AUTH-1, AUTH-4 | 1.2 login and roles<br>1.5 frontend setup |
 | [ ] | 1.7 | FE: trips page | CHAT-2 | 1.4 trips API<br>1.6 login page |
@@ -83,7 +83,7 @@ BE is backend, FE is frontend. Tick a task when its code, tests and docs are fin
 
 | Done | # | Task | Covers | Depends on |
 |---|---|---|---|---|
-| [ ] | 6.1 | Pytest setup with a separate test database | LLM-3 | Nothing, can start now |
+| [x] | 6.1 | Pytest setup with a separate test database | LLM-3 | Nothing, can start now |
 | [ ] | 6.2 | Six main tests, each written with its feature | T1–T6 | 6.1 Pytest setup<br>2.1–2.5 chat, handover and replies (Sarina)<br>3.4 reserve (Mohammad)<br>3.5 cancel (Mohammad) |
 | [ ] | 6.3 | Two merge tests and two delivery-failure tests | T7–T10 | 6.1 Pytest setup<br>5.1 merge API (Fateme)<br>5.4 delivery safety (Fateme) |
 | [ ] | 6.4 | Four-chat script and two outage tests | T11, PERF-1, REL-1 | 1.3 seed data (Alireza)<br>2.5 agent replies and notes (Sarina)<br>4.2 token counter and log (Ali)<br>4.4 crash recovery (Ali) |

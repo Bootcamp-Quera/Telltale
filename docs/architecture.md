@@ -19,7 +19,7 @@ Where each piece of code goes, and the design behind the data model. Requirement
 | Login, session handling and trips page frontend                                     | Implemented                                                                          |
 | Passenger chat and support panel frontend                                           | Implemented for Task 2                                                               |
 | Agent found items and reservations                                                  | Backend and item workspace implemented on `feat/found-items`; feature tests remain   |
-| Provider/SSE unit tests and development seed                                        | Implemented                                                                          |
+| Pytest with a separate database; login, trips, seed and provider/SSE tests          | Implemented                                                                          |
 
 ## Layers
 
