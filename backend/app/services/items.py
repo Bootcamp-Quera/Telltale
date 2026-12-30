@@ -319,6 +319,17 @@ async def list_item_history(session: AsyncSession, item_id: int) -> list[History
     return list(events)
 
 
+async def count_item_changes(session: AsyncSession) -> int:
+    """A number that goes up whenever an item changes.
+
+    Both tables only grow. The highest ID would not do: a lower ID can commit later.
+    """
+
+    events = select(func.count(HistoryEvent.id)).where(HistoryEvent.item_id.is_not(None))
+    reports = select(func.count(DriverReport.id))
+    return await session.scalar(select(events.scalar_subquery() + reports.scalar_subquery()))
+
+
 async def search_items(
     session: AsyncSession,
     tracking_code: str | None = None,

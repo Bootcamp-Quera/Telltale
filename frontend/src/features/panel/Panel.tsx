@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, draftKey } from '../../lib/api'
+import { useLiveUpdates } from '../../lib/liveUpdates'
 import type { Agent, Case, Message, Note, User } from '../../lib/types'
 import SummaryBox from './SummaryBox'
 const itemLabels: Record<string, string> = {
@@ -25,7 +26,6 @@ type HistoryEntry = {
 export default function Panel({ user }: { user: User }) {
   const activeRef = useRef<Case | null>(null)
   const selectedCaseIdRef = useRef<number | null>(null)
-  const loadRef = useRef(load)
   const loadCount = useRef(0)
   // The unsent reply and note, so a retry reuses the same ID.
   const pendingRef = useRef<
@@ -56,14 +56,13 @@ export default function Panel({ user }: { user: User }) {
   useEffect(() => {
     activeRef.current = active
   }, [active])
-  // The live-update listener starts once, so give it the current queue and filters.
-  useEffect(() => {
-    loadRef.current = load
-  })
-  async function load() {
+  /** Quiet: keep the list and any error on screen, because the agent didn't ask for this. */
+  async function load({ quiet = false } = {}) {
     const current = ++loadCount.current
-    setLoading(true)
-    setError('')
+    if (!quiet) {
+      setLoading(true)
+      setError('')
+    }
     try {
       const params = new URLSearchParams()
       if (search) params.set('tracking_code', search)
@@ -87,7 +86,9 @@ export default function Panel({ user }: { user: User }) {
         )
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'خطا در دریافت پرونده‌ها')
+      // A quiet load may have replaced one the agent is waiting for.
+      if ((!quiet || loading) && current === loadCount.current)
+        setError(e instanceof Error ? e.message : 'خطا در دریافت پرونده‌ها')
     } finally {
       if (current === loadCount.current) setLoading(false)
     }
@@ -95,44 +96,18 @@ export default function Panel({ user }: { user: User }) {
   useEffect(() => {
     void load()
   }, [queue, search, filter])
-  useEffect(() => {
-    const token = localStorage.getItem('telltale.token')
-    let stop = false
-    async function listen() {
-      while (!stop) {
-        try {
-          const base = import.meta.env.VITE_API_BASE_URL ?? ''
-          const r = await fetch(`${base}/api/events`, {
-            headers: { Authorization: `Bearer ${token ?? ''}` },
-          })
-          if (!r.body) break
-          const reader = r.body.getReader(),
-            decoder = new TextDecoder()
-          while (!stop) {
-            const { value, done } = await reader.read()
-            if (done) break
-            if (decoder.decode(value).includes('case_update')) {
-              void loadRef.current()
-              const current = activeRef.current
-              if (current) void open(current)
-            }
-          }
-        } catch {
-          await new Promise((r) => setTimeout(r, 1000))
-        }
-      }
-    }
-    void listen()
-    return () => {
-      stop = true
-    }
-  }, [])
+  useLiveUpdates(async (change) => {
+    // Items have their own page.
+    if (!change.connected && change.caseIds.size === 0) return
+    const current = activeRef.current
+    await Promise.all([load({ quiet: true }), current && open(current)])
+  })
   async function open(c: Case) {
     const isSwitchingCase = selectedCaseIdRef.current !== c.id
     selectedCaseIdRef.current = c.id
     setActive(c)
-    setError('')
     if (isSwitchingCase) {
+      setError('')
       setMessages([])
       setNotes([])
       setHistory([])

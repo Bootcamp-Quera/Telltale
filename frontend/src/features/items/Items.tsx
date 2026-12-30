@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { api } from '../../lib/api'
+import { useLiveUpdates } from '../../lib/liveUpdates'
 import type {
   Case,
   DriverReport,
@@ -78,6 +79,10 @@ function dateForInput(value: string) {
   return localDate.toISOString().slice(0, 16)
 }
 
+function hasCode(item: FoundItem, code: string) {
+  return item.reports.some((report) => report.tracking_code === code)
+}
+
 function errorText(error: unknown) {
   if (error instanceof TypeError) {
     return 'پاسخی دریافت نشد؛ وضعیت درخواست نامشخص است. دوباره تلاش کنید.'
@@ -89,7 +94,7 @@ export default function Items({ user }: { user: User }) {
   const [items, setItems] = useState<FoundItem[]>([])
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
   const [cases, setCases] = useState<Case[]>([])
-  const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
+  const [selectedItem, setSelectedItem] = useState<FoundItem | null>(null)
   const [selectedCaseId, setSelectedCaseId] = useState('')
   const [matches, setMatches] = useState<ItemMatch[]>([])
   const [filters, setFilters] = useState<Filters>(emptyFilters)
@@ -106,14 +111,23 @@ export default function Items({ user }: { user: User }) {
   const [busyAction, setBusyAction] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [mergeNotice, setMergeNotice] = useState('')
   const [matchesRefresh, setMatchesRefresh] = useState(0)
   const [reportFormScrollVersion, setReportFormScrollVersion] = useState(0)
   const reportRequestId = useRef<string | null>(null)
   const reserveRequestId = useRef<string | null>(null)
   const reportFormRef = useRef<HTMLElement | null>(null)
   const scrollToReportForm = useRef(false)
+  // The open item, by the code of one of its reports, because a merge changes its ID.
+  const openItem = useRef<{ id: number; code: string } | null>(null)
+  // What the list shows now. The inputs may hold a search that was not sent yet.
+  const appliedFilters = useRef<Filters>(emptyFilters)
+  const itemLoads = useRef(0)
+  const optionLoads = useRef(0)
+  const optionsLoaded = useRef(false)
+  const matchesItemId = useRef<number | null>(null)
 
-  const selectedItem = items.find((item) => item.id === selectedItemId) ?? null
+  const selectedItemId = selectedItem?.id ?? null
   const assignedCases = cases.filter(
     (itemCase) =>
       itemCase.status === 'in_progress' && itemCase.assignee?.id === user.id,
@@ -125,59 +139,80 @@ export default function Items({ user }: { user: User }) {
     ? assignedCases.find((itemCase) => itemCase.id === currentReservation.case_id)
     : undefined
 
-  async function loadItems() {
-    setLoadingItems(true)
-    setError('')
+  function showItem(item: FoundItem | null) {
+    openItem.current = item && {
+      id: item.id,
+      code: item.reports[0].tracking_code,
+    }
+    setSelectedItem(item)
+    setMergeNotice('')
+  }
+
+  /** Quiet: a refresh the agent didn't ask for, so keep the list and any error on screen.
+   * newSearch: open the first result if the open item isn't one of them. */
+  async function loadItems({ quiet = false, newSearch = false } = {}) {
+    const current = ++itemLoads.current
+    if (!quiet) {
+      setLoadingItems(true)
+      setError('')
+    }
     try {
       const params = new URLSearchParams()
-      if (filters.tracking_code.trim()) {
-        params.set('tracking_code', filters.tracking_code.trim())
+      for (const [name, value] of Object.entries(appliedFilters.current)) {
+        if (value.trim()) params.set(name, value.trim())
       }
-      if (filters.vehicle_id) params.set('vehicle_id', filters.vehicle_id)
-      if (filters.item_type) params.set('item_type', filters.item_type)
-      if (filters.status) params.set('status', filters.status)
-      const query = params.toString()
-      const suffix = query ? `?${query}` : ''
-      const rows = await api<FoundItem[]>(`/items${suffix}`)
+      const rows = await api<FoundItem[]>(`/items?${params}`)
+      const wanted = openItem.current
+      let next = wanted && (rows.find((item) => hasCode(item, wanted.code)) ?? null)
+      if (wanted && !next && !newSearch) {
+        // It no longer fits the filter, for example because it was just reserved.
+        const query = new URLSearchParams({ tracking_code: wanted.code })
+        next = (await api<FoundItem[]>(`/items?${query}`))[0] ?? null
+      }
+      // A newer load has started.
+      if (current !== itemLoads.current) return
       setItems(rows)
-      setSelectedItemId((current) => {
-        if (rows.some((item) => item.id === current)) return current
-        // After a merge, stay on the same report. It belongs to another item now.
-        const reportIds = items
-          .find((item) => item.id === current)
-          ?.reports.map((report) => report.id)
-        const moved = rows.find((item) =>
-          item.reports.some((report) => reportIds?.includes(report.id)),
+      // The agent opened another item meanwhile.
+      if (openItem.current !== wanted) return
+      if (wanted && next && next.id !== wanted.id) {
+        reserveRequestId.current = null
+        setMergeNotice(
+          `گزارش ${wanted.code} با گزارش دیگری یکی شد. حالا هر دو گزارش را می‌بینید.`,
         )
-        return moved?.id ?? rows[0]?.id ?? null
-      })
-      return rows
+        openItem.current = { id: next.id, code: wanted.code }
+        setSelectedItem(next)
+      } else if (next) setSelectedItem(next)
+      else showItem(rows[0] ?? null)
     } catch (loadError) {
-      setError(errorText(loadError))
-      return []
+      if ((!quiet || loadingItems) && current === itemLoads.current)
+        setError(errorText(loadError))
     } finally {
-      setLoadingItems(false)
+      if (current === itemLoads.current) setLoadingItems(false)
     }
   }
 
-  async function loadOptions() {
-    setLoadingOptions(true)
-    setError('')
+  async function loadOptions({ quiet = false } = {}) {
+    const current = ++optionLoads.current
+    if (!quiet) {
+      setLoadingOptions(true)
+      setError('')
+    }
     try {
       const [vehicleRows, caseRows] = await Promise.all([
         api<Vehicle[]>('/vehicles'),
         api<Case[]>('/cases/queues/mine'),
       ])
+      if (current !== optionLoads.current) return
       setVehicles(vehicleRows)
       setCases(caseRows)
-      setSelectedCaseId((current) => {
-        if (caseRows.some((itemCase) => String(itemCase.id) === current)) return current
-        return caseRows[0] ? String(caseRows[0].id) : ''
-      })
+      if (!optionsLoaded.current && caseRows[0])
+        setSelectedCaseId(String(caseRows[0].id))
+      optionsLoaded.current = true
     } catch (loadError) {
-      setError(errorText(loadError))
+      if ((!quiet || loadingOptions) && current === optionLoads.current)
+        setError(errorText(loadError))
     } finally {
-      setLoadingOptions(false)
+      if (current === optionLoads.current) setLoadingOptions(false)
     }
   }
 
@@ -185,6 +220,11 @@ export default function Items({ user }: { user: User }) {
     void loadItems()
     void loadOptions()
   }, [])
+
+  useLiveUpdates(async () => {
+    await Promise.all([loadItems({ quiet: true }), loadOptions({ quiet: true })])
+    setMatchesRefresh((value) => value + 1)
+  })
 
   useEffect(() => {
     if (selectedItem?.reservation) {
@@ -194,21 +234,24 @@ export default function Items({ user }: { user: User }) {
         return
       }
     }
+    // A case that was transferred or closed is cleared, not replaced: the reason already
+    // typed was meant for that case.
     setSelectedCaseId((current) =>
-      assignedCases.some((itemCase) => String(itemCase.id) === current)
-        ? current
-        : (assignedCases[0] ? String(assignedCases[0].id) : ''),
+      assignedCases.some((itemCase) => String(itemCase.id) === current) ? current : '',
     )
   }, [selectedItemId, selectedItem?.reservation?.case_id, cases])
 
   useEffect(() => {
     if (selectedItemId === null) {
+      matchesItemId.current = null
       setMatches([])
       setLoadingMatches(false)
       return
     }
     let active = true
-    setLoadingMatches(true)
+    // A refresh of the same item keeps the old matches on screen until the new ones arrive.
+    if (matchesItemId.current !== selectedItemId) setLoadingMatches(true)
+    matchesItemId.current = selectedItemId
     void api<ItemMatch[]>(`/items/${selectedItemId}/matches`)
       .then((rows) => {
         if (active) setMatches(rows)
@@ -298,7 +341,8 @@ export default function Items({ user }: { user: User }) {
           method: 'POST',
           body: JSON.stringify({ ...reportBody, client_request_id: clientRequestId }),
         })
-        setSelectedItemId(created.item_id)
+        openItem.current = { id: created.item_id, code: created.tracking_code }
+        setMergeNotice('')
         setSuccess(`گزارش ثبت شد؛ کد پیگیری ${created.tracking_code} است.`)
       }
       reportRequestId.current = null
@@ -324,9 +368,9 @@ export default function Items({ user }: { user: User }) {
     setReserveReason(value)
   }
 
-  function changeItem(itemId: number) {
+  function changeItem(item: FoundItem) {
     reserveRequestId.current = null
-    setSelectedItemId(itemId)
+    showItem(item)
   }
 
   async function refreshReservationData() {
@@ -335,8 +379,7 @@ export default function Items({ user }: { user: User }) {
   }
 
   async function showMergedItem(merged: FoundItem) {
-    reserveRequestId.current = null
-    setSelectedItemId(merged.id)
+    changeItem(merged)
     await refreshReservationData()
     const codes = merged.reports.map((report) => report.tracking_code).join(' و ')
     setSuccess(`${codes} حالا یک وسیله‌اند.`)
@@ -594,7 +637,14 @@ export default function Items({ user }: { user: User }) {
                 ))}
               </select>
             </label>
-            <button onClick={() => void loadItems()}>جست‌وجو</button>
+            <button
+              onClick={() => {
+                appliedFilters.current = filters
+                void loadItems({ newSearch: true })
+              }}
+            >
+              جست‌وجو
+            </button>
           </div>
           {loadingItems ? (
             <p className='muted'>در حال بارگذاری…</p>
@@ -607,7 +657,7 @@ export default function Items({ user }: { user: User }) {
                 <button
                   key={item.id}
                   className={`case-link ${selectedItemId === item.id ? 'selected' : ''}`}
-                  onClick={() => changeItem(item.id)}
+                  onClick={() => changeItem(item)}
                 >
                   <strong>{firstReport?.tracking_code ?? `#${item.id}`}</strong>
                   <span>
@@ -638,6 +688,12 @@ export default function Items({ user }: { user: User }) {
                   )}
                 </div>
               </div>
+
+              {mergeNotice && (
+                <p className='note' role='status'>
+                  {mergeNotice}
+                </p>
+              )}
 
               <h3>گزارش‌های راننده</h3>
               {selectedItem.reports.map((report) => (
