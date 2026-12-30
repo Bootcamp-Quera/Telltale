@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, draftKey } from '../../lib/api'
+import { api, draftKey, errorText } from '../../lib/api'
 import { useLiveUpdates } from '../../lib/liveUpdates'
 import type { Agent, Case, Message, Note, User } from '../../lib/types'
 import SummaryBox from './SummaryBox'
@@ -23,10 +23,23 @@ type HistoryEntry = {
   reason: string | null
   created_at: string
 }
+/** Why this agent can't reply now, or null if they can. The backend checks it again. */
+function replyBlocked(c: Case, user: User): string | null {
+  if (c.status === 'closed') return 'این پرونده بسته شده است.'
+  if (c.status === 'assistant')
+    return 'دستیار در حال پاسخ دادن است. مسافر هنوز کارشناس نخواسته است.'
+  if (!c.assignee) return 'برای ارسال پاسخ، اول پرونده را قبول کنید.'
+  if (c.assignee.id !== user.id)
+    return `مسئول این پرونده ${c.assignee.display_name} است و فقط او می‌تواند پاسخ بدهد.`
+  return null
+}
 export default function Panel({ user }: { user: User }) {
   const activeRef = useRef<Case | null>(null)
   const selectedCaseIdRef = useRef<number | null>(null)
   const loadCount = useRef(0)
+  const openCount = useRef(0)
+  // The newest answer seen for each case. Answers can arrive in the wrong order.
+  const newestCases = useRef(new Map<number, Case>())
   // The unsent reply and note, so a retry reuses the same ID.
   const pendingRef = useRef<
     Partial<
@@ -56,6 +69,19 @@ export default function Panel({ user }: { user: User }) {
   useEffect(() => {
     activeRef.current = active
   }, [active])
+  /** Every case from the server goes through here, so an old answer changes nothing. */
+  function newest(c: Case): Case {
+    const known = newestCases.current.get(c.id)
+    if (known && known.version > c.version) return known
+    newestCases.current.set(c.id, c)
+    return c
+  }
+  /** Show the answer to an action in both places at once. */
+  function showCase(answer: Case) {
+    const c = newest(answer)
+    setActive((old) => (old?.id === c.id ? c : old))
+    setCases((old) => old.map((row) => (row.id === c.id ? c : row)))
+  }
   /** Quiet: keep the list and any error on screen, because the agent didn't ask for this. */
   async function load({ quiet = false } = {}) {
     const current = ++loadCount.current
@@ -73,17 +99,13 @@ export default function Panel({ user }: { user: User }) {
       ])
       // A newer load has started, maybe for another queue.
       if (current !== loadCount.current) return
-      setCases(rows)
+      setCases(rows.map(newest))
       setAgents(ag)
       const currentCase = activeRef.current
       if (currentCase && selectedCaseIdRef.current === currentCase.id) {
         const fresh = await api<Case>(`/cases/${currentCase.id}/agent`)
         if (selectedCaseIdRef.current !== currentCase.id) return
-        setActive((old) =>
-          old && old.id === fresh.id && fresh.version >= old.version
-            ? fresh
-            : old,
-        )
+        showCase(fresh)
       }
     } catch (e) {
       // A quiet load may have replaced one the agent is waiting for.
@@ -104,8 +126,9 @@ export default function Panel({ user }: { user: User }) {
   })
   async function open(c: Case) {
     const isSwitchingCase = selectedCaseIdRef.current !== c.id
+    const current = ++openCount.current
     selectedCaseIdRef.current = c.id
-    setActive(c)
+    setActive(newest(c))
     if (isSwitchingCase) {
       setError('')
       setMessages([])
@@ -135,17 +158,15 @@ export default function Panel({ user }: { user: User }) {
         >(`/cases/${c.id}/history`),
       ])
       if (selectedCaseIdRef.current !== c.id) return
-      setActive((old) =>
-        old && old.id === detail.id && old.version > detail.version
-          ? old
-          : detail,
-      )
+      showCase(detail)
+      // Messages have no version, so only the latest request may replace them.
+      if (current !== openCount.current) return
       setMessages(msg)
       setNotes(n)
       setHistory(h)
     } catch (e) {
       if (selectedCaseIdRef.current !== c.id) return
-      setError(String(e))
+      setError(errorText(e))
     }
   }
   async function claim() {
@@ -154,10 +175,10 @@ export default function Panel({ user }: { user: User }) {
       const result = await api<Case>(`/cases/${active.id}/claim`, {
         method: 'POST',
       })
-      setActive(result)
+      showCase(result)
       await load()
     } catch (e) {
-      setError(String(e))
+      setError(errorText(e))
     }
   }
   async function send(kind: 'reply' | 'note') {
@@ -179,8 +200,10 @@ export default function Panel({ user }: { user: User }) {
             client_message_id: pending.id,
           }),
         })
-        setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
-        setReply('')
+        if (selectedCaseIdRef.current === active.id) {
+          setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
+          setReply('')
+        }
       } else {
         const n = await api<Note>(`/cases/${active.id}/notes`, {
           method: 'POST',
@@ -189,8 +212,10 @@ export default function Panel({ user }: { user: User }) {
             client_note_id: pending.id,
           }),
         })
-        setNotes((old) => [...old.filter((x) => x.id !== n.id), n])
-        setNote('')
+        if (selectedCaseIdRef.current === active.id) {
+          setNotes((old) => [...old.filter((x) => x.id !== n.id), n])
+          setNote('')
+        }
       }
       delete pendingRef.current[kind]
       localStorage.removeItem(draftKey(user.id, active.id, kind))
@@ -205,13 +230,14 @@ export default function Panel({ user }: { user: User }) {
         method: 'POST',
         body: JSON.stringify({ to_agent_id: Number(transfer) }),
       })
-      setActive((old) => (old && old.version > fresh.version ? old : fresh))
+      showCase(fresh)
       setTransfer('')
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'انتقال انجام نشد')
     }
   }
+  const blocked = active && replyBlocked(active, user)
   const statusLabel = useMemo(
     () => ({
       assistant: 'دستیار',
@@ -277,6 +303,7 @@ export default function Panel({ user }: { user: User }) {
                 <span>
                   {itemLabels[c.item_type] ?? c.item_type} ·{' '}
                   {statusLabel[c.status]}
+                  {c.assignee && ` · مسئول: ${c.assignee.display_name}`}
                 </span>
                 <small>
                   {c.messages?.at(-1)?.body ?? 'هنوز پیامی ثبت نشده'}
@@ -360,32 +387,39 @@ export default function Panel({ user }: { user: User }) {
                   </article>
                 ))}
               </div>
-              {active.status === 'in_progress' &&
-                active.assignee?.id === user.id && (
-                  <>
-                    <label>
-                      پاسخ قابل مشاهده برای مسافر
-                      <textarea
-                        rows={2}
-                        value={reply}
-                        onChange={(e) => {
-                          setReply(e.target.value)
-                          localStorage.setItem(
-                            draftKey(user.id, active.id, 'reply'),
-                            e.target.value,
-                          )
-                        }}
-                        placeholder='پاسخ خود را بنویسید…'
-                      />
-                    </label>
-                    <button
-                      disabled={!reply.trim()}
-                      onClick={() => void send('reply')}
-                    >
-                      ارسال پاسخ
-                    </button>
-                  </>
-                )}
+              {/* The box stays when the case moves to someone else, because it holds a draft. */}
+              {(active.status !== 'closed' || reply) && (
+                <>
+                  <label>
+                    پاسخ قابل مشاهده برای مسافر
+                    <textarea
+                      rows={2}
+                      value={reply}
+                      onChange={(e) => {
+                        setReply(e.target.value)
+                        localStorage.setItem(
+                          draftKey(user.id, active.id, 'reply'),
+                          e.target.value,
+                        )
+                      }}
+                      placeholder='پاسخ خود را بنویسید…'
+                    />
+                  </label>
+                  {blocked && (
+                    <p className='note' role='status' id='reply-blocked'>
+                      {blocked}
+                      {reply && ' پیش‌نویس شما نگه داشته شده است.'}
+                    </p>
+                  )}
+                  <button
+                    disabled={!reply.trim() || blocked !== null}
+                    aria-describedby={blocked ? 'reply-blocked' : undefined}
+                    onClick={() => void send('reply')}
+                  >
+                    ارسال پاسخ
+                  </button>
+                </>
+              )}
               <div className='notes-area'>
                 <h3>تاریخچه تخصیص و تغییرات</h3>
                 {history.map((h) => (

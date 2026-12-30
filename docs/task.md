@@ -84,7 +84,7 @@ What is left, in order, is under [Remaining work](#remaining-work).
 |---|---|---|---|---|
 | [x] | 5.1 | BE: merge duplicate reports; refuse if both are reserved | DUP-1 to DUP-4 | 3.5 cancel (Mohammad) |
 | [x] | 5.2 | FE: merge screen | DUP-1, DUP-4 | 3.7 item pages (Mohammad)<br>5.1 merge API |
-| [ ] | 5.3 | Ignore late responses after a transfer, with a 3-second test delay | CON-1, CON-2 | 2.7 transfer and history (Sarina)<br>2.10 live updates (Sarina) |
+| [x] | 5.3 | Ignore late responses after a transfer, with a 3-second test delay | CON-1, CON-2 | 2.7 transfer and history (Sarina)<br>2.10 live updates (Sarina) |
 | [~] | 5.4 | BE: prove delivery is all-or-nothing and safe to repeat | CON-3, CON-4 | 3.6 deliver or close (Mohammad) |
 
 ## 6. Tests and delivery: not assigned
@@ -95,7 +95,7 @@ What is left, in order, is under [Remaining work](#remaining-work).
 | [ ] | 6.2 | Six main tests, each written with its feature | T1–T6 | 6.1 Pytest setup<br>2.1–2.5 chat, handover and replies (Sarina)<br>3.4 reserve (Mohammad)<br>3.5 cancel (Mohammad) |
 | [ ] | 6.3 | Two merge tests and two delivery-failure tests | T7–T10 | 6.1 Pytest setup<br>5.1 merge API (Fateme)<br>5.4 delivery safety (Fateme) |
 | [ ] | 6.4 | Four-chat script and two outage tests | T11, PERF-1, REL-1 | 1.3 seed data (Alireza)<br>2.5 agent replies and notes (Sarina)<br>4.2 token counter and log (Ali)<br>4.4 crash recovery (Ali) |
-| [ ] | 6.5 | Manual browser test for late responses | T12 | 5.3 late responses (Fateme) |
+| [x] | 6.5 | Manual browser test for late responses | T12 | 5.3 late responses (Fateme) |
 | [ ] | 6.6 | `README.md` with the delivery diagram, and `RESULTS.md` | Requirements, section 5 | 6.2–6.5 all tests |
 | [ ] | 6.7 | Build the ZIP and run it from an empty database | GEN-1 | All other tasks |
 
@@ -119,7 +119,7 @@ Checked against the code on 2026-12-30. Do the steps in this order. A step is fi
 | [x] | 3 | BE: merge two reports; refuse if both are reserved; reject a stale reserve. Tests T7, T8 | 5.1, 6.3 | DUP-1 to DUP-4 |
 | [x] | 4 | FE: merge screen and item history, showing why a merge was refused | 5.2 | DUP-1, DUP-4 |
 | [x] | 5 | FE: reconnect live updates in the passenger chat, and add them to the items page | 2.10, 3.8 | PANEL-5, RES-3 |
-| [ ] | 6 | FE and BE: 3-second test delay; the previous agent still sees their draft, with Send disabled. Manual test T12 | 5.3, 6.5 | CON-1, CON-2, HAND-5 |
+| [x] | 6 | FE and BE: 3-second test delay; the previous agent still sees their draft, with Send disabled. Manual test T12 | 5.3, 6.5 | CON-1, CON-2, HAND-5 |
 | [ ] | 7 | Tests T9, T10: failure during delivery, and a repeated delivery | 5.4, 6.3 | CON-3, CON-4 |
 | [ ] | 8 | Tests T1–T6: the six main scenarios | 6.2 | Requirements, section 4 |
 | [ ] | 9 | Four-chat script with its results table, and the two outage tests | 6.4 | PERF-1, REL-1, OBS-1 |
