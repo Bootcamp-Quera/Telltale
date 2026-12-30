@@ -241,6 +241,16 @@ Validation errors (`422`) add `"details": [{"field": "<dotted path>", "message":
   - Detects outdated summaries (`AI-5`) from both `summary.is_outdated` and newer `passenger` / `agent` messages (`m.id > summary.last_message_id`), warning the agent and disabling approval until regenerated.
   - Renders distinct loading, empty, status badge, error, and non-blocking model-outage states (`PANEL-4`, `AI-8`) with retry controls inside the summary box so claim, transfer, passenger replies, and internal notes continue working normally.
 
+## Live updates
+
+Every open page shows changes within 2 seconds, without a refresh (PANEL-5, RES-3).
+
+- `/api/events` sends `case_update` for a changed case. Agents also get `items_update` when an item, report or reservation changes, because a merge or a correction changes no case. Passengers never get it.
+- `updated_at` is the time a transaction began, so a change that waited for a lock appears late with an old time. Each poll looks 10 seconds back and skips versions it already sent.
+- `lib/liveUpdates.ts` is the only listener, used by the passenger chat, the panel and the items page. It reconnects after 1 to 5 seconds, treats 25 seconds of silence as a dead connection, and stops when the session ends. The page reloads its data after every connection, because updates sent while it was offline are not repeated.
+- Refreshes never overlap. A live refresh keeps drafts, errors and the current list on screen.
+- On the items page, the open item stays open even when it no longer fits the filter. If the selected case is transferred or closed, the selection is cleared rather than moved to another case, so a typed reason can't be sent for the wrong one.
+
 ## Frontend session, pages and drafts
 
 - `features/auth/useSession.ts` owns the login state. Only a `401` for the current token ends the session. When the server can't be reached, the token is kept and the user can retry.

@@ -118,7 +118,7 @@ Checked against the code on 2026-12-30. Do the steps in this order. A step is fi
 | [x] | 2 | BE: record report corrections, and return the history of an item | 3.1, 5.1 | RES-9, DUP-1 |
 | [x] | 3 | BE: merge two reports; refuse if both are reserved; reject a stale reserve. Tests T7, T8 | 5.1, 6.3 | DUP-1 to DUP-4 |
 | [x] | 4 | FE: merge screen and item history, showing why a merge was refused | 5.2 | DUP-1, DUP-4 |
-| [ ] | 5 | FE: reconnect live updates in the passenger chat, and add them to the items page | 2.10, 3.8 | PANEL-5, RES-3 |
+| [x] | 5 | FE: reconnect live updates in the passenger chat, and add them to the items page | 2.10, 3.8 | PANEL-5, RES-3 |
 | [ ] | 6 | FE and BE: 3-second test delay; the previous agent still sees their draft, with Send disabled. Manual test T12 | 5.3, 6.5 | CON-1, CON-2, HAND-5 |
 | [ ] | 7 | Tests T9, T10: failure during delivery, and a repeated delivery | 5.4, 6.3 | CON-3, CON-4 |
 | [ ] | 8 | Tests T1–T6: the six main scenarios | 6.2 | Requirements, section 4 |

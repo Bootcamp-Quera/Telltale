@@ -94,6 +94,8 @@ export function reportDraftKey(userId: number) {
 export async function readEvents(
   stream: ReadableStream<Uint8Array>,
   onEvent: (event: string, data: unknown) => void,
+  /** Called for everything received, also when it is only a sign of life. */
+  onActivity?: () => void,
 ) {
   const reader = stream.getReader()
   const decoder = new TextDecoder()
@@ -101,6 +103,7 @@ export async function readEvents(
   while (true) {
     const { value, done } = await reader.read()
     if (done) break
+    onActivity?.()
     buffer += decoder.decode(value, { stream: true })
     const blocks = buffer.split('\n\n')
     buffer = blocks.pop() ?? ''
@@ -110,6 +113,12 @@ export async function readEvents(
       if (data) onEvent(event, JSON.parse(data))
     }
   }
+}
+/** The live updates of the logged-in user. See liveUpdates.ts. */
+export async function openEvents(signal: AbortSignal) {
+  const response = await send('/events', { signal }, getToken())
+  if (!response.body) throw new ApiError(0, 'network', messages.network)
+  return response.body
 }
 export async function consumeSSE(
   path: string,

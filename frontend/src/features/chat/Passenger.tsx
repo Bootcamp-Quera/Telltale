@@ -5,9 +5,9 @@ import {
   consumeSSE,
   draftKey,
   errorText,
-  readEvents,
   reportDraftKey,
 } from '../../lib/api'
+import { useLiveUpdates } from '../../lib/liveUpdates'
 import type { Case, Message, Trip, User } from '../../lib/types'
 const types = [
   'headphones',
@@ -64,6 +64,7 @@ export default function Passenger({
     [error, setError] = useState(''),
     [streaming, setStreaming] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  const activeIdRef = useRef<number | null>(null)
   const pendingRef = useRef<{ text: string; id: string } | null>(null)
   const caseRequestRef = useRef<{
     tripId: string
@@ -84,6 +85,7 @@ export default function Passenger({
     void refresh().catch((e) => setError(String(e)))
   }, [])
   async function openCase(c: Case) {
+    activeIdRef.current = c.id
     setActive(c)
     setError('')
     try {
@@ -108,44 +110,19 @@ export default function Passenger({
       stale = true
     }
   }, [caseId])
-  useEffect(() => {
-    if (!active) return
-    const controller = new AbortController()
-    const sourceToken = localStorage.getItem('telltale.token')
-    let stopped = false
-    const sync = async () => {
-      const detail = await api<Case>(`/cases/${active.id}`)
-      const fresh = await api<Message[]>(`/cases/${active.id}/messages`)
-      if (stopped) return
-      setActive((old) => (old && detail.version >= old.version ? detail : old))
-      setMessages((old) => mergeMessages(old, fresh))
-      await refresh()
-    }
-    const connect = async () => {
-      try {
-        const base = import.meta.env.VITE_API_BASE_URL ?? ''
-        const r = await fetch(`${base}/api/events`, {
-          headers: { Authorization: `Bearer ${sourceToken ?? ''}` },
-          signal: controller.signal,
-        })
-        if (!r.body) return
-        await readEvents(r.body, (event, data) => {
-          const { case_id } = data as { case_id?: number }
-          // A failed refresh must not end the live connection.
-          if (event === 'case_update' && case_id === active.id)
-            void sync().catch(() => {})
-        })
-      } catch {
-        /* reconnect on next render */
-      }
-    }
-    void connect()
-    return () => {
-      stopped = true
-      // Browsers allow about six connections per server, so free this one.
-      controller.abort()
-    }
-  }, [active?.id])
+  useLiveUpdates(async (change) => {
+    await refresh()
+    const id = activeIdRef.current
+    if (id === null || !(change.connected || change.caseIds.has(id))) return
+    const [detail, fresh] = await Promise.all([
+      api<Case>(`/cases/${id}`),
+      api<Message[]>(`/cases/${id}/messages`),
+    ])
+    // The passenger may have opened another case meanwhile.
+    if (activeIdRef.current !== id) return
+    setActive((old) => (old && detail.version >= old.version ? detail : old))
+    setMessages((old) => mergeMessages(old, fresh))
+  })
   async function create(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
