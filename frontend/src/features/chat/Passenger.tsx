@@ -409,7 +409,9 @@ export default function Passenger({
                         ? 'شما'
                         : m.sender_type === 'assistant'
                           ? 'دستیار هوشمند'
-                          : 'کارشناس'}
+                          : m.sender_type === 'system'
+                            ? 'سیستم'
+                            : 'کارشناس'}
                       {m.status === 'interrupted' ? ' · پاسخ ناقص' : ''}
                     </small>
                     <ReactMarkdown>{m.body}</ReactMarkdown>
