@@ -83,6 +83,12 @@ class Message(CreatedAtMixin, Base):
             unique=True,
             postgresql_where=text("status = 'streaming'"),
         ),
+        Index(
+            "uq_messages_assistant_reply_to",
+            "reply_to_id",
+            unique=True,
+            postgresql_where=text("sender_type = 'assistant' AND reply_to_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
