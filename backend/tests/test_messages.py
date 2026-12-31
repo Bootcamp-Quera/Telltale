@@ -1,6 +1,7 @@
 """Several people writing to one case at the same time."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from httpx2 import AsyncClient
@@ -8,9 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Case, InternalNote, Message
-from app.models.enums import CaseStatus, SenderType
+from app.models.enums import CaseStatus, MessageStatus, SenderType
 from tests.conftest import Login
-from tests.helpers import Headers, case_in_progress
+from tests.helpers import Headers, case_in_progress, new_case, really_at_once
 
 
 async def test_simultaneous_notes_and_messages_are_all_saved(
@@ -93,3 +94,57 @@ async def test_message_waiting_behind_a_close_is_rejected(
     assert response.status_code == 409
     late = select(func.count(Message.id)).where(Message.body == "پیام دیرهنگام")
     assert await db.scalar(late) == 0
+
+
+async def test_the_same_message_sent_at_once_is_saved_once(
+    client: AsyncClient, db: AsyncSession, login: Login
+):
+    passenger = await login("passenger1")
+    case_id = (await new_case(client, passenger))["id"]
+    body = {"body": "پیام تکراری", "client_message_id": str(uuid4())}
+
+    responses = await really_at_once(
+        db,
+        select(Case).where(Case.id == case_id),
+        *(
+            client.post(f"/api/cases/{case_id}/messages", headers=passenger, json=body)
+            for _ in range(4)
+        ),
+    )
+
+    assert [response.status_code for response in responses] == [200] * 4
+    assert len({response.json()["id"] for response in responses}) == 1
+    saved = select(func.count(Message.id)).where(Message.body == "پیام تکراری")
+    assert await db.scalar(saved) == 1
+
+
+async def test_reading_a_chat_recovers_a_dead_reply_while_the_case_changes(
+    client: AsyncClient, db: AsyncSession, login: Login
+):
+    passenger = await login("passenger1")
+    created = await new_case(client, passenger)
+    case_id = created["id"]
+    db.add(
+        Message(
+            case_id=case_id,
+            sender_type=SenderType.ASSISTANT,
+            reply_to_id=created["messages"][0]["id"],
+            body="",
+            status=MessageStatus.STREAMING,
+            created_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+    )
+    await db.commit()
+
+    case = await db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+    reading = asyncio.create_task(
+        client.get(f"/api/cases/{case_id}/messages", headers=passenger)
+    )
+    await asyncio.sleep(0.5)
+    assert not reading.done()
+    case.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    response = await reading
+    assert response.status_code == 200
+    assert response.json()[-1]["status"] == "interrupted"
