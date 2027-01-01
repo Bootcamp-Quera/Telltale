@@ -6,7 +6,6 @@ from pydantic import Field
 from app.models.enums import CaseStatus, ItemType
 from app.schemas.base import NonEmptyText, RequestModel, ResponseModel
 from app.schemas.message import MessageRead
-from app.schemas.reservation import ReservationRead
 from app.schemas.trip import TripRead
 from app.schemas.user import UserSummary
 
@@ -49,7 +48,6 @@ class CaseDetail(CaseRead):
 
 
 class AgentCaseDetail(CaseDetail):
-    """Agent-only. Passenger identity and reservation data never leave the support panel."""
+    """Agent-only. Passenger identity never leave the support panel."""
 
     passenger: UserSummary
-    reservation: ReservationRead | None = None
