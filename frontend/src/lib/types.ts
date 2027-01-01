@@ -40,7 +40,6 @@ export type Case = {
   updated_at: string
   version: number
   messages?: Message[]
-  reservation?: Reservation | null
 }
 export type Note = {
   id: number
