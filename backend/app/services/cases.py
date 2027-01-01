@@ -139,8 +139,8 @@ async def list_agent_cases(
     else:
         raise ForbiddenError("Unknown queue")
 
-    if tracking_code:
-        query = query.where(Case.tracking_code.ilike(f"%{tracking_code}%"))
+    if tracking_code and tracking_code.strip():
+        query = query.where(Case.tracking_code.icontains(tracking_code.strip(), autoescape=True))
     if item_type is not None:
         query = query.where(Case.item_type == item_type)
 

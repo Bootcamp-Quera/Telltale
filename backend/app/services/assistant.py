@@ -242,7 +242,12 @@ async def recover_stale_case_streams(
         )
         if not any(_is_stream_stale(row.created_at, now, stale_after_seconds) for row in candidates):
             return 0
-        case = await session.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        case = await session.scalar(
+            select(Case)
+            .where(Case.id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if case is None:
             return 0
 
@@ -256,6 +261,7 @@ async def recover_stale_case_streams(
             )
             .order_by(Message.id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     )
     stale_rows = [row for row in rows if _is_stream_stale(row.created_at, now, stale_after_seconds)]

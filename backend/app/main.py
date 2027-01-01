@@ -2,11 +2,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
 
+from asyncpg import DataError
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.router import api_router
@@ -67,6 +68,17 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "message": "Invalid request",
                 "details": details,
             },
+        )
+
+    @app.exception_handler(DBAPIError)
+    async def handle_database_error(_: Request, exc: DBAPIError) -> JSONResponse:
+        if not (getattr(exc.orig, "sqlstate", None) or "").startswith("22") and not isinstance(
+            exc.orig.__cause__, DataError
+        ):
+            raise exc
+        return JSONResponse(
+            status_code=422,
+            content={"code": "validation_error", "message": "Invalid request"},
         )
 
     @app.exception_handler(StarletteHTTPException)

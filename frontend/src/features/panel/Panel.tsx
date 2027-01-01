@@ -12,6 +12,16 @@ const itemLabels: Record<string, string> = {
   clothing: 'لباس',
   other: 'سایر',
 }
+const eventLabels: Record<string, string> = {
+  case_created: 'پرونده ثبت شد',
+  agent_requested: 'کارشناس درخواست شد',
+  case_accepted: 'پرونده قبول شد',
+  case_transferred: 'پرونده منتقل شد',
+  item_reserved: 'وسیله رزرو شد',
+  reservation_cancelled: 'رزرو لغو شد',
+  item_delivered: 'وسیله تحویل شد',
+  case_closed: 'پرونده بسته شد',
+}
 type Queue = 'waiting' | 'mine' | 'closed'
 type HistoryEntry = {
   id: number
@@ -134,6 +144,7 @@ export default function Panel({ user }: { user: User }) {
       setMessages([])
       setNotes([])
       setHistory([])
+      setTransfer('')
       setReply(localStorage.getItem(draftKey(user.id, c.id, 'reply')) ?? '')
       setNote(localStorage.getItem(draftKey(user.id, c.id, 'note')) ?? '')
     } else {
@@ -202,7 +213,7 @@ export default function Panel({ user }: { user: User }) {
         })
         if (selectedCaseIdRef.current === active.id) {
           setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
-          setReply('')
+          setReply((current) => (current === value ? '' : current))
         }
       } else {
         const n = await api<Note>(`/cases/${active.id}/notes`, {
@@ -214,11 +225,12 @@ export default function Panel({ user }: { user: User }) {
         })
         if (selectedCaseIdRef.current === active.id) {
           setNotes((old) => [...old.filter((x) => x.id !== n.id), n])
-          setNote('')
+          setNote((current) => (current === value ? '' : current))
         }
       }
       delete pendingRef.current[kind]
-      localStorage.removeItem(draftKey(user.id, active.id, kind))
+      const key = draftKey(user.id, active.id, kind)
+      if (localStorage.getItem(key) === value) localStorage.removeItem(key)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'ارسال انجام نشد')
     }
@@ -381,7 +393,10 @@ export default function Panel({ user }: { user: User }) {
                         ? 'مسافر'
                         : m.sender_type === 'assistant'
                           ? 'دستیار'
-                          : 'کارشناس'}
+                          : m.sender_type === 'system'
+                            ? 'سیستم'
+                            : 'کارشناس'}
+                      {m.status === 'interrupted' ? ' · پاسخ ناقص' : ''}
                     </small>
                     <p>{m.body}</p>
                   </article>
@@ -425,7 +440,7 @@ export default function Panel({ user }: { user: User }) {
                 {history.map((h) => (
                   <div className='note' key={h.id}>
                     <small>
-                      {h.event_type} ·{' '}
+                      {eventLabels[h.event_type] ?? h.event_type} ·{' '}
                       {new Date(h.created_at).toLocaleString('fa-IR')}
                     </small>
                     <p>

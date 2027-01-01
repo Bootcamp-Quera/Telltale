@@ -62,8 +62,9 @@ export default function Passenger({
     [draft, setDraft] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [streaming, setStreaming] = useState(false)
-  const abortRef = useRef<AbortController | null>(null)
+    [streamingIds, setStreamingIds] = useState<number[]>([])
+  const streaming = active !== null && streamingIds.includes(active.id)
+  const streamsRef = useRef(new Map<number, AbortController>())
   const activeIdRef = useRef<number | null>(null)
   const pendingRef = useRef<{ text: string; id: string } | null>(null)
   const caseRequestRef = useRef<{
@@ -82,17 +83,22 @@ export default function Passenger({
     setCases(c)
   }
   useEffect(() => {
-    void refresh().catch((e) => setError(String(e)))
+    void refresh().catch((e) => setError(errorText(e)))
   }, [])
   async function openCase(c: Case) {
+    if (activeIdRef.current !== c.id) {
+      setMessages([])
+      setDraft(localStorage.getItem(draftKey(user.id, c.id, 'reply')) ?? '')
+    }
     activeIdRef.current = c.id
     setActive(c)
     setError('')
     try {
-      setMessages(await api<Message[]>(`/cases/${c.id}/messages`))
-      setDraft(localStorage.getItem(draftKey(user.id, c.id, 'reply')) ?? '')
+      const fresh = await api<Message[]>(`/cases/${c.id}/messages`)
+      if (activeIdRef.current === c.id)
+        setMessages((old) => mergeMessages(old, fresh))
     } catch (e) {
-      setError(String(e))
+      if (activeIdRef.current === c.id) setError(errorText(e))
     }
   }
   // Open the case in the URL, unless it was just opened here.
@@ -170,12 +176,15 @@ export default function Passenger({
     messageId: number,
     retry = false,
   ) {
-    setStreaming(true)
-    setError('')
+    if (streamsRef.current.has(caseId)) return
+    const isOpen = () => activeIdRef.current === caseId
     let partial = ''
     const controller = new AbortController()
-    abortRef.current = controller
-    const showReply = (status: Message['status']) =>
+    streamsRef.current.set(caseId, controller)
+    setStreamingIds([...streamsRef.current.keys()])
+    if (isOpen()) setError('')
+    const showReply = (status: Message['status']) => {
+      if (!isOpen()) return
       setMessages((old) => {
         const found = old.find((m) => m.reply_to_id === messageId)
         if (found)
@@ -195,6 +204,7 @@ export default function Passenger({
           },
         ]
       })
+    }
     try {
       await consumeSSE(
         `/cases/${caseId}/assistant/${retry ? 'retry' : 'stream'}`,
@@ -206,20 +216,22 @@ export default function Passenger({
         () => {},
         controller.signal,
       )
-      setMessages(await api<Message[]>(`/cases/${caseId}/messages`))
+      const fresh = await api<Message[]>(`/cases/${caseId}/messages`)
+      if (isOpen()) setMessages(fresh)
     } catch (e) {
       // Mark the reply incomplete, which also offers a retry.
       showReply('interrupted')
-      if (!controller.signal.aborted) setError(errorText(e))
+      if (isOpen() && !controller.signal.aborted) setError(errorText(e))
     } finally {
-      abortRef.current = null
-      setStreaming(false)
+      streamsRef.current.delete(caseId)
+      setStreamingIds([...streamsRef.current.keys()])
     }
   }
   async function send(event?: FormEvent) {
     event?.preventDefault()
     if (!active || !draft.trim() || busy || streaming) return
     const text = draft
+    const caseId = active.id
     const pending =
       pendingRef.current?.text === text
         ? pendingRef.current
@@ -228,7 +240,7 @@ export default function Passenger({
     setBusy(true)
     setError('')
     try {
-      const m = await api<Message>(`/cases/${active.id}/messages`, {
+      const m = await api<Message>(`/cases/${caseId}/messages`, {
         method: 'POST',
         body: JSON.stringify({
           body: pending.text,
@@ -236,12 +248,15 @@ export default function Passenger({
         }),
       })
       pendingRef.current = null
-      setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
-      setDraft('')
-      localStorage.removeItem(draftKey(user.id, active.id, 'reply'))
-      await runAssistant(active.id, m.id)
+      const key = draftKey(user.id, caseId, 'reply')
+      if (localStorage.getItem(key) === text) localStorage.removeItem(key)
+      if (activeIdRef.current === caseId) {
+        setMessages((old) => [...old.filter((x) => x.id !== m.id), m])
+        setDraft((current) => (current === text ? '' : current))
+      }
+      void runAssistant(caseId, m.id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'پیام ارسال نشد')
+      if (activeIdRef.current === caseId) setError(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -258,10 +273,14 @@ export default function Passenger({
       const updated = await api<Case>(`/cases/${active.id}/request-agent`, {
         method: 'POST',
       })
-      setActive(updated)
+      setActive((old) =>
+        old?.id === updated.id && updated.version >= old.version
+          ? updated
+          : old,
+      )
       await refresh()
     } catch (e) {
-      setError(String(e))
+      setError(errorText(e))
     }
   }
   return (
@@ -366,7 +385,7 @@ export default function Passenger({
                 {streaming && (
                   <button
                     className='secondary'
-                    onClick={() => abortRef.current?.abort()}
+                    onClick={() => streamsRef.current.get(active.id)?.abort()}
                   >
                     توقف پاسخ
                   </button>
@@ -390,7 +409,9 @@ export default function Passenger({
                         ? 'شما'
                         : m.sender_type === 'assistant'
                           ? 'دستیار هوشمند'
-                          : 'کارشناس'}
+                          : m.sender_type === 'system'
+                            ? 'سیستم'
+                            : 'کارشناس'}
                       {m.status === 'interrupted' ? ' · پاسخ ناقص' : ''}
                     </small>
                     <ReactMarkdown>{m.body}</ReactMarkdown>
